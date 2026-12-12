@@ -6,7 +6,7 @@ This history records public releases and earlier development milestones.
 
 - Added HERE WeGo Japanese, OsmAnd Japanese and custom preparation profiles. Preserved Generic Japanese and v0.9 cache keys. Recognize metric kanji, decimal and full-width variants, immediate turns, chained maneuvers and lane wording.
 - Added optional on-device history, an app filter, automatic recording of successful Japanese instructions, repeat preparation, local diagnostics and report export. Reuse matching completed audio when preparing a pack.
-- Added fully buffered and adaptive playback alongside progressive streaming. Cached clips skip the wait. Fixed speech-cache isolation for nondefault requested pitch.
+- Added review of saved phrases and clips, fully buffered and adaptive playback alongside progressive streaming. Cached clips skip the wait. Fixed speech-cache isolation for nondefault requested pitch.
 - Extended the Android client probe with file validation, metadata, playback, errors and cancellation. The [stationary WeGo measurements](docs/V0.9.1-HERE-COMPATIBILITY.md) confirm fast repeated calls. Spatial audibility and general route coverage remain open. No model or default engine changes.
 
 ## [0.9.0] - 2026-12-11

@@ -151,6 +151,10 @@ class HereNavigationTest {
                 val phrases = NavigationCatalog.phrases(profile.categories, tier, profile)
                 val fragments = NavigationCatalog.fragments(profile.categories, tier, profile)
                 val all = phrases + fragments
+                val pack = NavigationCatalog.items(profile.categories, tier, profile)
+                assertEquals(all, pack.map { it.text })
+                assertTrue(pack.take(phrases.size).all { it.context == null })
+                assertTrue(pack.drop(phrases.size).all { it.context == NavigationSynthesis.FIXED_CONTEXT })
                 assertEquals(all.size, all.distinct().size)
                 assertTrue(all.containsAll(previous))
                 assertEquals(profile == Profile.CUSTOM, all.isEmpty())

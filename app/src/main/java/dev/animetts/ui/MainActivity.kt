@@ -35,7 +35,6 @@ import dev.animetts.tts.NavigationCatalog
 import dev.animetts.tts.NavigationClipStore
 import dev.animetts.tts.NavigationPreparationItem
 import dev.animetts.tts.NavigationSegment
-import dev.animetts.tts.NavigationSynthesis
 import dev.animetts.tts.NavigationText
 import dev.animetts.tts.OfflineFallback
 import dev.animetts.tts.Runtime
@@ -1094,12 +1093,13 @@ class MainActivity : Activity() {
             }
         }
         slider(prepare, "Speech speed", navigationSpeed, 50, 200, "%") { navigationSpeed = it }
-        if (builtIn) button(prepare, "Generate selected categories", canPrepare) {
-            val phrases = NavigationCatalog.phrases(navigationCategories, navigationCoverage, profile)
-            val fragments = NavigationCatalog.fragments(navigationCategories, navigationCoverage, profile)
-            startNavigationPreparation(phrases.map { NavigationPreparationItem(it) } + fragments.map {
-                NavigationPreparationItem(it, NavigationSynthesis.FIXED_CONTEXT, "distance")
-            })
+        if (builtIn) {
+            fun pack() = NavigationCatalog.items(navigationCategories, navigationCoverage, profile)
+            button(prepare, "Generate selected categories", canPrepare) { startNavigationPreparation(pack()) }
+            label(prepare, "A saved cue can still mispronounce a distance or turn. Listen while stationary before using it.")
+            button(prepare, "Review prepared pack", !busy && voice != null) {
+                reviewPreparedPack(pack(), navigationSpeed)
+            }
         }
         navigationProgress = label(prepare, navigationProgressText(), color = accent)
         if (active) {
@@ -1208,6 +1208,25 @@ class MainActivity : Activity() {
                 background("Clearing prepared audio…", { rt.clearPreparedNavigation() })
             }
         }
+    }
+
+    private fun reviewPreparedPack(items: List<NavigationPreparationItem>, rate: Int) {
+        var saved = emptyList<Runtime.PackRecording>()
+        background("Finding prepared recordings…", { saved = rt.packRecordings(items, rate) }, {
+            if (screen != "Navigation" || isFinishing) return@background
+            if (saved.isEmpty()) {
+                alert("No prepared audio for these categories, voice, speed and model settings.")
+                return@background
+            }
+            val labels = saved.map { if (it.item.context == null) it.item.text else "Clip · ${it.item.text}" }
+            AlertDialog.Builder(this).setTitle("Listen · ${saved.size} of ${items.size} saved at $rate%")
+                .setSingleChoiceItems(labels.toTypedArray(), -1) { _, i ->
+                    guarded {
+                        stopSample()
+                        playSample(saved[i].openWave(), temporary = true)
+                    }
+                }.setNegativeButton("Stop and close", null).setOnDismissListener { stopSample() }.show()
+        })
     }
 
     private fun reviewNavigationClip(entry: NavigationClipStore.Entry) {

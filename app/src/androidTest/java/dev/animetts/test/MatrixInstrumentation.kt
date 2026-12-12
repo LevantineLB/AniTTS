@@ -14,6 +14,7 @@ import dev.animetts.storage.ReferenceAudio
 import dev.animetts.storage.ReferenceSignal
 import dev.animetts.tts.Job
 import dev.animetts.tts.BackendBenchmark
+import dev.animetts.tts.NavigationCatalog
 import dev.animetts.tts.Runtime
 import java.io.File
 import java.io.DataInputStream
@@ -41,6 +42,31 @@ class MatrixInstrumentation : Instrumentation() {
             val models = ModelManager(targetContext)
             val profiles = ProfileStore(targetContext)
             when (arguments.getString("mode")) {
+                "review-here-pack" -> {
+                    val rt = Runtime.get(targetContext)
+                    val profile = NavigationCatalog.Profile.HERE
+                    val items = NavigationCatalog.items(profile.categories, NavigationCatalog.DistanceCoverage.ESSENTIAL, profile)
+                    val rate = arguments.getString("speed", "100").toInt()
+                    val saved = rt.packRecordings(items, rate)
+                    check(saved.map { it.item } == items) { "Prepare the HERE Essential pack for this voice and rate first" }
+                    var bytes = 0L
+                    for (recording in saved) {
+                        val file = recording.openWave()
+                        try {
+                            val info = android.media.MediaMetadataRetriever()
+                            try {
+                                info.setDataSource(file.absolutePath)
+                                check(info.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)!!.toLong() > 0)
+                            } finally { info.release() }
+                            check(file.length() > 44)
+                            bytes += file.length() - 44
+                        } finally { file.delete() }
+                    }
+                    result.putInt("reviewed", saved.size)
+                    result.putLong("pcm_bytes", bytes)
+                    finish(Activity.RESULT_OK, result)
+                    return
+                }
                 "navigation-test-options" -> {
                     // Test runner only. Preserve absent settings as well as their explicit values.
                     val prefs = Runtime.get(targetContext).prefs.data

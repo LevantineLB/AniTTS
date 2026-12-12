@@ -14,6 +14,12 @@ object NavigationCatalog {
     // The owner-reported cue. See HERE-PATTERNS.md for stationary observations and authored variants.
     const val HERE_OBSERVED = "百五十メートル進んだ後、左折して、再び左車線を通行します。"
 
+    internal fun items(categories: Set<Category>, coverage: DistanceCoverage, profile: Profile) =
+        phrases(categories, coverage, profile).map { NavigationPreparationItem(it) } +
+            fragments(categories, coverage, profile).map {
+                NavigationPreparationItem(it, NavigationSynthesis.FIXED_CONTEXT, "distance")
+            }
+
     internal val basicManeuvers = mapOf(
         "左折してください" to NavigationManeuver.TURN_LEFT,
         "右折してください" to NavigationManeuver.TURN_RIGHT,

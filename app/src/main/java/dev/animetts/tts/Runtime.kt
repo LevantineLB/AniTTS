@@ -300,9 +300,13 @@ internal class Runtime private constructor(val context: Context) {
     fun deleteNavigationClip(entry: NavigationClipStore.Entry) { worker.submit { navigationClips.remove(entry) }.get() }
     fun listenToNavigationClip(entry: NavigationClipStore.Entry): File {
         val pcm = requireNotNull(navigationClips.readEntry(entry)) { "This clip is no longer available" }
+        return previewWave(pcm, entry.key.identity.sampleRate)
+    }
+
+    private fun previewWave(pcm: ByteArray, rate: Int): File {
         val wave = File.createTempFile("navigation-preview-", ".wav", context.cacheDir)
         try {
-            writePcm16Wave(wave, pcm, entry.key.identity.sampleRate)
+            writePcm16Wave(wave, pcm, rate)
             return wave
         } catch (e: Exception) {
             wave.delete()
@@ -343,6 +347,36 @@ internal class Runtime private constructor(val context: Context) {
     fun matches(record: RequestRecord): Boolean = record.reusable && record.language == "ja-JP" &&
         runCatching { navigationPreparationScope(record.speed) == record.scope }.getOrDefault(false)
 
+    class PackRecording(val item: NavigationPreparationItem, val openWave: () -> File)
+
+    /** Only play bytes from the selected pack. Never synthesize a replacement during review. */
+    fun packRecordings(items: List<NavigationPreparationItem>, speed: Int): List<PackRecording> {
+        val selected = backend
+        val profile = requireNotNull(profiles.active())
+        val settings = settingsFor(profile)
+        val mode = modeFor(selected)
+        val identity = navigationIdentity(selected, profile, Locale.JAPAN, speed, settings, mode)
+        val scope = NavigationClipStore.referenceIdentity(identity.referenceId, identity.toString())
+        val clips = navigationClips.entries(profile.id, NavigationClipStore.Kind.PREPARED).associateBy { it.key }
+        fun checkScope() = check(navigationPreparationScope(speed) == scope) { "Voice or settings changed. Reopen review." }
+        return items.mapNotNull { item ->
+            if (item.context == null) {
+                val file = existingOrExact(selected, profile, item.text, Locale.JAPAN, speed, settings, mode)
+                if (!navigationCache.contains(file)) return@mapNotNull null
+                PackRecording(item) {
+                    checkScope()
+                    check(navigationCache.contains(file) && file.length() <= selected.sampleRate * 60L) {
+                        "Prepared recording unavailable"
+                    }
+                    previewWave(file.readBytes(), selected.sampleRate)
+                }
+            } else {
+                val entry = clips[NavigationClipStore.Key(identity, item.text, item.context)] ?: return@mapNotNull null
+                PackRecording(item) { checkScope(); listenToNavigationClip(entry) }
+            }
+        }
+    }
+
     fun reviewInstruction(record: RequestRecord): File {
         check(matches(record)) { "Restore the recorded voice and inference settings first" }
         val text = requireNotNull(record.text)
@@ -360,14 +394,7 @@ internal class Runtime private constructor(val context: Context) {
                 ?: ordinary.takeIf { cache.contains(it) && it.length() <= NavigationClipStore.MAX_CLIP_BYTES }?.readBytes()
         }
         checkNotNull(pcm) { "No complete recording in this configuration. Prepare the instruction first." }
-        val file = File.createTempFile("navigation-preview-", ".wav", context.cacheDir)
-        try {
-            writePcm16Wave(file, pcm, selected.sampleRate)
-            return file
-        } catch (e: Exception) {
-            file.delete()
-            throw e
-        }
+        return previewWave(pcm, selected.sampleRate)
     }
 
     private fun settingsFor(profile: VoiceProfile) = GenerationSettings(
