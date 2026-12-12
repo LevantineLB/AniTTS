@@ -40,7 +40,8 @@ jobs:
         env:
           FISH_MODEL_DIR: ${{ github.workspace }}/.work/model
         run: |
-          bash gradlew --no-daemon :app:testDebugUnitTest :benchmark:test :probe:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease
+          bash gradlew --no-daemon :app:testDebugUnitTest :app:testReleaseUnitTest :benchmark:test :probe:testDebugUnitTest :probe:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease
+          python3 -m unittest discover -s tools -p test_navigation_corpus.py
       - name: Verify ARM64 APK contents
         shell: pwsh
         run: ./tools/verify-apk.ps1 -Apk app/build/outputs/apk/release/app-release-unsigned.apk
