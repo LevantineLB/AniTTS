@@ -6,12 +6,36 @@ enum class NavigationUnit(val spokenText: String) {
 
 data class NavigationDistance(val value: String, val unit: NavigationUnit, val approximate: Boolean = false) {
     val text: String get() = (if (approximate) "およそ" else "") + value + unit.spokenText
+
+    // Keep the observed written Japanese for 進んだ後. Older templates retain their v0.9 keys.
+    internal fun withSuffix(suffix: String): String {
+        if (suffix != "進んだ後") return text + suffix
+        val digits = "零一二三四五六七八九"
+        val places = listOf("", "十", "百", "千")
+        val whole = value.substringBefore('.')
+        return buildString {
+            if (approximate) append("およそ")
+            if (whole == "0") append(digits[0])
+            for ((index, char) in whole.withIndex()) {
+                val place = whole.lastIndex - index
+                if (char == '0') continue
+                if (char != '1' || place == 0) append(digits[char - '0'])
+                append(places[place])
+            }
+            if ('.' in value) {
+                append('点')
+                for (char in value.substringAfter('.')) append(digits[char - '0'])
+            }
+            append(unit.spokenText)
+            append(suffix)
+        }
+    }
 }
 
 enum class NavigationManeuver {
     TURN_LEFT, TURN_RIGHT, STRAIGHT, KEEP_LEFT, KEEP_RIGHT, SLIGHT_LEFT, SLIGHT_RIGHT,
     SHARP_LEFT, SHARP_RIGHT, U_TURN, MERGE, ENTER_MOTORWAY, LEAVE_MOTORWAY, TAKE_EXIT,
-    ENTER_ROUNDABOUT, LEAVE_ROUNDABOUT, CONTINUE_ROUNDABOUT, ARRIVE, HEAD_TOWARD,
+    ENTER_ROUNDABOUT, LEAVE_ROUNDABOUT, CONTINUE_ROUNDABOUT, ARRIVE, HEAD_TOWARD, LANE_LEFT, LANE_RIGHT,
 }
 
 enum class NavigationNameKind { STREET, ROAD_NUMBER, MOTORWAY, DESTINATION }
@@ -38,7 +62,16 @@ sealed interface NavigationSegment {
     ) : NavigationSegment
 }
 
-data class NavigationInstruction(val text: String, val segments: List<NavigationSegment>)
+data class NavigationInstruction(val text: String, val segments: List<NavigationSegment>) {
+    /** For composition only. Never collapse a name into a fixed clip that bypasses review. */
+    internal fun preferPreparedTail(available: (String) -> Boolean): NavigationInstruction {
+        if (segments.size < 3 || segments.first().distance == null ||
+            segments.any { it !is NavigationSegment.Fixed }) return this
+        val tail = segments.drop(1).joinToString("") { it.text }
+        if (!available(tail)) return this
+        return copy(segments = listOf(segments.first(), NavigationSegment.Fixed(tail)))
+    }
+}
 
 /**
  * Parses complete, recognized Japanese requests. Hybrids can split at an original clause
@@ -52,15 +85,17 @@ object NavigationText {
     private const val NAME_CHAR = "[\\p{L}\\p{Nd}々・ー‐‑－-]"
     private const val NAME = "$NAME_CHAR+(?:$SPACE$NAME_CHAR+)*"
 
-    private val separators = Regex("[、，,。]")
-    private val distanceAhead = Regex("$DISTANCE$SPACE*(先|進んだ先|のち)")
+    private val separators = Regex("[、，,。]|(?<=[すいた])[.．]")
+    private val spacedRepeat = Regex("^再び$SPACE+(?=[左右](?:車線を通行します|折します|折して)$)")
+    private val distanceAhead = Regex("$DISTANCE$SPACE*(先|進んだ先|のち|進んだ後)")
+    private val afterAction = Regex("$DISTANCE$SPACE*進んだ後$SPACE*(.+)")
     private val distanceAction = Regex("$DISTANCE$SPACE*(先|進んだ先|のち)(を|で)?$SPACE*(.+)")
     private val distanceProgress = Regex("$DISTANCE$SPACE*(進んでください|進みます|進み|進んで)")
     private val speed = Regex("(制限速度は(?:時速)?)$SPACE*($NUMERAL)$SPACE*(キロメートル毎時です|キロメートルです|キロです)")
     private val roundaboutExit = Regex("(ラウンドアバウト|環状交差点|ロータリー)(で|の)(第?)($NUMERAL)(番目の出口|番出口)(から出てください|を出てください|を出ます|から出て|を出て)")
     private val ordinalExit = Regex("(?:出口は$SPACE*($NUMERAL)番目です|($NUMERAL)番目の出口を出て)")
     private val genericLocation = Regex("(次の交差点|次の信号|交差点|信号|突き当たり|橋を渡った先)(を|で)(.+)")
-    private val namedDistance = Regex("($NAME)を$SPACE*$DISTANCE$SPACE*(進んでください|進みます|進み|進んで)")
+    private val namedDistance = Regex("($NAME)を$SPACE*$DISTANCE$SPACE*(進んでください|進みます|進み|進んで|進んだ後)")
     private val namedArrival = Regex("(目的地|経由地)の($NAME)に到着しました")
     private val destinationDirection = Regex("($NAME)方面(?:へ進んでください|に進んでください|です)")
     private val namedParticles = Regex("から|を|で|に|へ")
@@ -77,7 +112,7 @@ object NavigationText {
     private val ambiguousNames = setOf("この通り", "その通り", "あの通り", "次の通り", "本道", "道路", "交差点", "トンネル", "入口", "出口")
     private val clauseWords = listOf(
         "を", "してください", "しない", "ではなく", "と言", "と書", "という", "の場合",
-        "左折", "右折", "そのまま", "この先", "進んで", "入って", "到着しました", "近くに", "住んで",
+        "左折", "右折", "そのまま", "この先", "進んで", "進んだ後", "入って", "到着しました", "近くに", "住んで",
     )
     private val placeEndings = listOf("駅", "空港", "公園", "港", "神社", "学校", "市役所")
     private val terminalPunctuation = setOf('。', '．', '.')
@@ -86,6 +121,8 @@ object NavigationText {
     private val terminalActions = NavigationCatalog.basicManeuvers + mapOf(
         "左折します" to NavigationManeuver.TURN_LEFT,
         "右折します" to NavigationManeuver.TURN_RIGHT,
+        "左車線を通行します" to NavigationManeuver.LANE_LEFT,
+        "右車線を通行します" to NavigationManeuver.LANE_RIGHT,
         "左折です" to NavigationManeuver.TURN_LEFT,
         "右折です" to NavigationManeuver.TURN_RIGHT,
         "左に曲がってください" to NavigationManeuver.TURN_LEFT,
@@ -121,7 +158,8 @@ object NavigationText {
 
     private enum class Lead { AHEAD, DISTANCE, SEQUENCE }
     private data class Clause(val segment: NavigationSegment, val lead: Lead? = null)
-    private val immediateModifiers = listOf("すぐに", "まもなく", "間もなく")
+    private val immediateModifiers = listOf("すぐに", "まもなく", "間もなく", "再び", "ここで")
+    private val latinStreet = Regex("[\\p{IsLatin}][\\p{IsLatin} -]{1,39}")
 
     fun parse(text: String): NavigationInstruction? {
         if (text.isEmpty() || text.length > 256 || text.any { it.isISOControl() }) return null
@@ -130,7 +168,7 @@ object NavigationText {
         val body = if (last in terminalPunctuation) trimmed.dropLast(1) else trimmed
         val parts = body.split(separators).map(String::trim)
         if (parts.size > 6 || parts.any(String::isEmpty)) return null
-        val punctuation = separators.findAll(body).map { if (it.value == "。") "。" else "、" }.toList() + "。"
+        val punctuation = separators.findAll(body).map { if (it.value.single() in terminalPunctuation) "。" else "、" }.toList() + "。"
         val canonicalBody = parts.indices.joinToString("") { parts[it] + punctuation[it] }.dropLast(1)
         if (canonicalBody in NavigationCatalog.announcements) {
             val phrase = "$canonicalBody。"
@@ -163,7 +201,7 @@ object NavigationText {
         if (!terminal) {
             distanceAhead.matchEntire(numberPhrase)?.let { match ->
                 val distance = distance(match.groupValues[1], match.groupValues[2], approximate) ?: return null
-                return Clause(NavigationSegment.Fixed(distance.text + match.groupValues[3] + punctuation, distance), Lead.DISTANCE)
+                return Clause(NavigationSegment.Fixed(distance.withSuffix(match.groupValues[3]) + punctuation, distance), Lead.DISTANCE)
             }
             if (raw in setOf("この先", "まもなく", "間もなく")) {
                 return Clause(NavigationSegment.Fixed(raw + punctuation), Lead.AHEAD)
@@ -171,9 +209,8 @@ object NavigationText {
             if (raw in setOf("続いて", "その後", "そのご")) return Clause(NavigationSegment.Fixed(raw + punctuation), Lead.SEQUENCE)
         }
 
-        val action = action(raw, terminal) ?: NavigationCatalog.roundaboutManeuvers[raw]
-            ?: immediateModifiers.firstOrNull(raw::startsWith)?.let { action(raw.removePrefix(it), terminal) }
-        if (action != null) return Clause(NavigationSegment.Fixed(raw + punctuation, maneuver = action))
+        val action = modifiedAction(raw, terminal) ?: NavigationCatalog.roundaboutManeuvers[raw]
+        if (action != null) return Clause(NavigationSegment.Fixed(raw.replace(spacedRepeat, "再び") + punctuation, maneuver = action))
         if (raw in NavigationCatalog.announcements) {
             val arrival = NavigationManeuver.ARRIVE.takeIf { raw.endsWith("到着しました") }
             return Clause(NavigationSegment.Fixed(raw + punctuation, maneuver = arrival))
@@ -192,6 +229,13 @@ object NavigationText {
                     distance, it,
                 ))
             }
+        }
+        // Without an explicit pause keep the whole distance + action together.
+        afterAction.matchEntire(numberPhrase)?.let { match ->
+            val distance = distance(match.groupValues[1], match.groupValues[2], approximate) ?: return null
+            val tail = match.groupValues[3]
+            val maneuver = modifiedAction(tail, terminal) ?: return null
+            return Clause(NavigationSegment.Fixed(distance.withSuffix("進んだ後") + tail + punctuation, distance, maneuver))
         }
         distanceProgress.matchEntire(numberPhrase)?.let { match ->
             val distance = distance(match.groupValues[1], match.groupValues[2], approximate) ?: return null
@@ -230,8 +274,10 @@ object NavigationText {
             val kind = roadKind(name) ?: return null
             val distance = distance(match.groupValues[2], match.groupValues[3]) ?: return null
             val tail = match.groupValues[4]
-            if (terminal && tail in setOf("進み", "進んで")) return null
-            return named(name + "を" + distance.text + tail + punctuation, name, kind, NavigationManeuver.STRAIGHT, "object", distance)
+            if (terminal && tail in setOf("進み", "進んで", "進んだ後")) return null
+            val clause = named(name + "を" + distance.withSuffix(tail) + punctuation, name, kind,
+                NavigationManeuver.STRAIGHT, "object", distance)
+            return if (tail == "進んだ後") clause.copy(lead = Lead.DISTANCE) else clause
         }
         namedArrival.matchEntire(raw)?.let { match ->
             val name = match.groupValues[2]
@@ -250,11 +296,18 @@ object NavigationText {
     private fun action(text: String, terminal: Boolean): NavigationManeuver? =
         terminalActions[text] ?: if (terminal) null else continuingActions[text]
 
+    private fun modifiedAction(text: String, terminal: Boolean): NavigationManeuver? =
+        action(text, terminal) ?: immediateModifiers.firstOrNull(text::startsWith)?.let {
+            action(text.removePrefix(it).trimStart(' ', '　'), terminal)
+        }
+
     private fun namedManeuver(raw: String, punctuation: String, terminal: Boolean): Clause? {
         for (particle in namedParticles.findAll(raw)) {
             val name = raw.substring(0, particle.range.first)
-            val kind = roadKind(name) ?: continue
             val suffix = raw.substring(particle.range.last + 1)
+            val towardTurn = particle.value == "へ" && suffix in setOf("左折します", "右折します")
+            val kind = roadKind(name) ?: if (towardTurn && latinStreet.matches(name) && validName(name))
+                NavigationNameKind.STREET else continue
             val maneuver = when (particle.value) {
                 "を", "で" -> action(suffix, terminal)?.takeIf {
                     it in setOf(NavigationManeuver.TURN_LEFT, NavigationManeuver.TURN_RIGHT, NavigationManeuver.STRAIGHT, NavigationManeuver.KEEP_LEFT, NavigationManeuver.KEEP_RIGHT)
@@ -269,7 +322,8 @@ object NavigationText {
                     else -> null
                 }
                 "から" -> NavigationManeuver.TAKE_EXIT.takeIf { suffix in setOf("出てください", "出ます") }
-                "へ" -> NavigationManeuver.HEAD_TOWARD.takeIf { suffix == "進んでください" }
+                "へ" -> if (towardTurn) action(suffix, terminal)
+                    else NavigationManeuver.HEAD_TOWARD.takeIf { suffix == "進んでください" }
                 else -> null
             } ?: continue
             return named(raw + punctuation, name, kind, maneuver, particle.value)
@@ -294,7 +348,8 @@ object NavigationText {
     ))
 
     private fun validName(name: String): Boolean {
-        if (name.length !in 2..40 || !nameShape.matches(name) || name in ambiguousNames || clauseWords.any(name::contains)) {
+        if (name.length !in 2..40 || !nameShape.matches(name) || name in ambiguousNames ||
+            clauseWords.any(name::contains) || name.startsWith("再び")) {
             return false
         }
         // A second road or place introduced by a particle may be a separate location, not part of this name.
@@ -343,11 +398,10 @@ object NavigationText {
     }
 
     private fun normalizeInteger(raw: String): String? {
-        if (raw.all { it in '0'..'9' || it in '０'..'９' }) {
+        if (raw.all { it in '0'..'9' || it in '０'..'９' } || raw.all { it in digits || it == '零' }) {
             if (raw.length !in 1..4 || raw.length > 1 && decimalDigit(raw[0]) == 0) return null
             return raw.map(::decimalDigit).joinToString("")
         }
-        if (raw in setOf("〇", "零")) return "0"
         var total = 0
         var previousPlace = 10_000
         var leadingDigit: Int? = null

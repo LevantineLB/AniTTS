@@ -9,6 +9,7 @@ import dev.animetts.engine.BackendId
 import dev.animetts.engine.GenerationSettings
 import dev.animetts.tts.DeviceReading
 import dev.animetts.tts.Job
+import dev.animetts.tts.PlaybackPolicy
 import dev.animetts.tts.NavigationPreparationItem
 import dev.animetts.tts.Runtime
 import org.json.JSONArray
@@ -69,7 +70,8 @@ internal fun runNavigationProbe(context: Context, input: File, output: File, arg
             check(!File(directory, "$id.wav").isDirectory)
             if (case.optBoolean("cold")) rt.release()
             val job = Job(bypassCache = case.optBoolean("full"), skipWholeNavigation = case.optBoolean("modular"),
-                navigationPreview = case.optBoolean("preview"))
+                navigationPreview = case.optBoolean("preview"),
+                playback = PlaybackPolicy.valueOf(case.optString("policy", "PROGRESSIVE")))
             val stats = measureNavigation(context, rt, job, case, speed, File(directory, "$id.wav"))
             rows.put(stats.put("id", id))
             File(directory, "measurements.json").writeText(report.toString(2))

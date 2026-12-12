@@ -2,6 +2,13 @@
 
 This history records public releases and earlier development milestones.
 
+## [0.9.1] - 2026-12-12
+
+- Added HERE WeGo Japanese, OsmAnd Japanese and custom preparation profiles. Preserved Generic Japanese and v0.9 cache keys. Recognize metric kanji, decimal and full-width variants, immediate turns, chained maneuvers and lane wording.
+- Added optional on-device history, an app filter, automatic recording of successful Japanese instructions, repeat preparation, local diagnostics and report export. Reuse matching completed audio when preparing a pack.
+- Added review of saved phrases and clips, fully buffered and adaptive playback alongside progressive streaming. Cached clips skip the wait. Fixed speech-cache isolation for nondefault requested pitch.
+- Extended the Android client probe with file validation, metadata, playback, errors and cancellation. The [stationary WeGo measurements](docs/V0.9.1-HERE-COMPATIBILITY.md) confirm fast repeated calls. Spatial audibility and general route coverage remain open. No model or default engine changes.
+
 ## [0.9.0] - 2026-12-11
 
 ### Added
@@ -132,6 +139,7 @@ This history records public releases and earlier development milestones.
 - Established the Fish S1-mini INT8 CPU baseline with a standalone ARM64 build, local voice conditioning and Android system TTS.
 - Set up the model and profile storage layout used by later builds. [Fish inference](docs/INFERENCE.md)
 
+[0.9.1]: https://github.com/Noah-DxD/AniTTS/releases/tag/v0.9.1
 [0.9.0]: https://github.com/Noah-DxD/AniTTS/releases/tag/v0.9.0
 [0.8.0]: https://github.com/Noah-DxD/AniTTS/releases/tag/v0.8.0
 [0.7.0]: https://github.com/Noah-DxD/AniTTS/releases/tag/v0.7.0

@@ -4,6 +4,21 @@ package dev.animetts.tts
 object NavigationCatalog {
     enum class Category { DISTANCES, MANEUVERS, ROUNDABOUTS, ANNOUNCEMENTS }
     enum class DistanceCoverage { ESSENTIAL, COMMON, EXTENDED }
+    enum class Profile(val label: String, val categories: Set<Category>) {
+        GENERIC("Generic Japanese", Category.entries.toSet()),
+        HERE("HERE WeGo Japanese", setOf(Category.DISTANCES, Category.MANEUVERS)),
+        OSMAND("OsmAnd Japanese", setOf(Category.DISTANCES, Category.MANEUVERS)),
+        CUSTOM("Custom imported instructions", emptySet()),
+    }
+
+    // The owner-reported cue. See HERE-PATTERNS.md for stationary observations and authored variants.
+    const val HERE_OBSERVED = "百五十メートル進んだ後、左折して、再び左車線を通行します。"
+
+    internal fun items(categories: Set<Category>, coverage: DistanceCoverage, profile: Profile) =
+        phrases(categories, coverage, profile).map { NavigationPreparationItem(it) } +
+            fragments(categories, coverage, profile).map {
+                NavigationPreparationItem(it, NavigationSynthesis.FIXED_CONTEXT, "distance")
+            }
 
     internal val basicManeuvers = mapOf(
         "左折してください" to NavigationManeuver.TURN_LEFT,
@@ -52,7 +67,7 @@ object NavigationCatalog {
     private val essentialKilometres = listOf("1", "2")
     private val commonKilometres = essentialKilometres + listOf("0.5", "0.8", "1.2", "1.5", "2.5", "3", "5", "10")
 
-    private fun spokenDistances(coverage: DistanceCoverage): List<String> {
+    private fun distanceValues(coverage: DistanceCoverage): List<NavigationDistance> {
         val metres = when (coverage) {
             DistanceCoverage.ESSENTIAL -> essentialMetres
             DistanceCoverage.COMMON -> commonMetres
@@ -63,10 +78,66 @@ object NavigationCatalog {
             DistanceCoverage.COMMON -> commonKilometres
             DistanceCoverage.EXTENDED -> commonKilometres + listOf("0.2", "0.3", "0.6", "0.7", "0.9", "1.3", "1.8", "4", "6", "8", "15", "20")
         }.sortedBy(String::toDouble)
-        return metres.map { "${it}メートル" } + kilometres.map { "${it}キロメートル" }
+        return metres.map { NavigationDistance(it.toString(), NavigationUnit.METRES) } +
+            kilometres.map { NavigationDistance(it, NavigationUnit.KILOMETRES) }
     }
 
-    fun phrases(categories: Set<Category>, distances: DistanceCoverage): List<String> = buildList {
+    private val sides = listOf("左", "右")
+
+    private fun turnDistances(coverage: DistanceCoverage) = when (coverage) {
+        DistanceCoverage.ESSENTIAL -> listOf(100, 300)
+        DistanceCoverage.COMMON -> listOf(100, 200, 300, 500)
+        DistanceCoverage.EXTENDED -> listOf(50, 100, 200, 300, 400, 500, 800, 1000)
+    }
+
+    private fun herePhrases(categories: Set<Category>, distances: DistanceCoverage) = buildList {
+        if (Category.DISTANCES in categories) {
+            add(HERE_OBSERVED)
+            add("一キロメートル進んだ後、左折します。")
+            add("百五十メートル進んだ後、右折して、再び右車線を通行します。")
+            for (metres in turnDistances(distances) + 150) {
+                val prefix = NavigationDistance(metres.toString(), NavigationUnit.METRES).withSuffix("進んだ後")
+                for (side in sides) add("$prefix、${side}折します。")
+            }
+        }
+        if (Category.MANEUVERS in categories) {
+            for (side in sides) {
+                add("ここで${side}折します。")
+                add("${side}折します。")
+                add("${side}車線を通行します。")
+                add("再び${side}車線を通行します。")
+                add("${side}折して、再び${side}車線を通行します。")
+            }
+        }
+    }
+
+    // A small metric subset using the existing Japanese parser vocabulary.
+    private fun osmandPhrases(categories: Set<Category>, distances: DistanceCoverage) = buildList {
+        if (Category.MANEUVERS in categories) {
+            for (side in sides) {
+                add("${side}方向です。")
+                add("${side}へ進んで下さい。")
+                add("${side}後ろ側へ曲がってください。")
+            }
+            add("Uターンして下さい。")
+        }
+        if (Category.DISTANCES in categories) {
+            for (metres in turnDistances(distances)) {
+                for (side in sides) add("${metres}メートル先、${side}方向です。")
+            }
+        }
+    }
+
+    fun phrases(
+        categories: Set<Category>, distances: DistanceCoverage, profile: Profile = Profile.GENERIC
+    ): List<String> = when (profile) {
+        Profile.HERE -> herePhrases(categories, distances)
+        Profile.OSMAND -> osmandPhrases(categories, distances)
+        Profile.CUSTOM -> emptyList()
+        Profile.GENERIC -> genericPhrases(categories, distances)
+    }
+
+    private fun genericPhrases(categories: Set<Category>, distances: DistanceCoverage) = buildList {
         if (Category.MANEUVERS in categories) {
             addAll(basicManeuvers.keys.map { "$it。" })
             addAll(listOf(
@@ -85,21 +156,40 @@ object NavigationCatalog {
             addAll(listOf(30, 40, 50, 60, 80, 100).map { "制限速度は時速${it}キロメートルです。" })
         }
         if (Category.DISTANCES in categories) {
-            addAll(spokenDistances(distances).map { "${it}先、直進してください。" })
+            addAll(distanceValues(distances).map { "${it.text}先、直進してください。" })
             // Prioritize frequent turn distances instead of multiplying the whole distance and action lists.
-            val turns = when (distances) {
-                DistanceCoverage.ESSENTIAL -> listOf(100, 300)
-                DistanceCoverage.COMMON -> listOf(100, 200, 300, 500)
-                DistanceCoverage.EXTENDED -> listOf(50, 100, 200, 300, 400, 500, 800, 1000)
-            }
-            addAll(turns.flatMap { listOf("${it}メートル先、左折してください。", "${it}メートル先、右折してください。") })
+            addAll(turnDistances(distances).flatMap { listOf("${it}メートル先、左折してください。", "${it}メートル先、右折してください。") })
         }
     }
 
-    fun fragments(categories: Set<Category>, distances: DistanceCoverage): List<String> = buildList {
-        if (Category.DISTANCES in categories) addAll(spokenDistances(distances).map { "${it}先、" })
+    fun fragments(
+        categories: Set<Category>, distances: DistanceCoverage, profile: Profile = Profile.GENERIC
+    ): List<String> = buildList {
+        if (profile == Profile.CUSTOM) return@buildList
+        if (Category.DISTANCES in categories) {
+            val values = distanceValues(distances)
+            when (profile) {
+                Profile.GENERIC -> addAll(values.map { "${it.text}先、" })
+                Profile.HERE -> {
+                    val observed = NavigationDistance("150", NavigationUnit.METRES)
+                    for (distance in (listOf(observed) + values).distinct()) {
+                        add(distance.withSuffix("進んだ後") + "、")
+                    }
+                }
+                Profile.OSMAND -> {
+                    for (distance in values) {
+                        if (distance.unit == NavigationUnit.METRES) add("${distance.text}先、")
+                        else if (distance.value.toIntOrNull() != null) {
+                            add(distance.copy(approximate = distance.value.toInt() < 10).text + "先、")
+                        }
+                    }
+                }
+                Profile.CUSTOM -> Unit
+            }
+        }
         if (Category.MANEUVERS in categories) {
-            addAll(listOf("この先、", "続いて、", "右折して、", "左折して、"))
+            if (profile == Profile.GENERIC) addAll(listOf("この先、", "続いて、"))
+            if (profile == Profile.GENERIC || profile == Profile.HERE) addAll(listOf("右折して、", "左折して、"))
         }
         // Fixed complete clauses carry the same punctuation in a pack and in a modular request.
         // A caller can use their prepared full-phrase audio for these suffixes.

@@ -2,6 +2,10 @@ package dev.animetts.probe;
 
 import android.app.Activity;
 import android.app.Instrumentation;
+import android.media.AudioFormat;
+import android.media.AudioManager;
+import android.media.MediaMetadataRetriever;
+import android.media.MediaPlayer;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.speech.tts.TextToSpeech;
@@ -9,7 +13,6 @@ import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
 import java.io.File;
 import java.io.IOException;
-import java.io.RandomAccessFile;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
@@ -22,9 +25,8 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class TtsProbe extends Instrumentation {
     private Bundle args;
 
-    private record ProbeOptions(boolean trace, boolean bypassCache, boolean cancelAfterPcm,
-                                boolean modularOnly, boolean navigationPreview,
-                                int timeoutSeconds, int sampleRate) {}
+    private record ProbeOptions(Bundle request, boolean speak, boolean mediaPlayer, boolean cancelAfterPcm,
+                                boolean expectError, boolean invalidRequest, int timeoutSeconds, int sampleRate) {}
 
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
@@ -56,9 +58,21 @@ public final class TtsProbe extends Instrumentation {
             final String selected = wanted.isEmpty() ? defaultName : wanted;
             Voice voice = selectVoice(voices, selected);
             require(engine.setVoice(voice) == TextToSpeech.SUCCESS, "Could not select offline voice");
-            report.putString("voice", voice.getName());
+            report.putString("voice", voice.getName().startsWith("active:") ? voice.getName()
+                    : "explicit:" + voice.getLocale().toLanguageTag());
             String text = args.getString("text", "三百二十メートル先、次の信号を右折してください。");
             boolean cancel = flag("cancel");
+            String mode = args.getString("mode", "file");
+            boolean speak = mode.equals("speak");
+            require(speak || mode.equals("file"), "Mode must be file or speak");
+            String extension = args.getString("extension", "wav");
+            require("wav".equals(extension) || "mp3".equals(extension), "Extension must be wav or mp3");
+            require(!speak || !flag("mediaPlayer"), "MediaPlayer requires file mode");
+            report.putString("mode", mode);
+            if (!speak) report.putString("extension", extension);
+            boolean invalid = flag("invalidRequest");
+            boolean expectError = invalid || flag("expectError");
+            if (invalid) text = " ";
             String followup = args.getString("followup");
             String alternate = args.getString("followupVoice");
             require(alternate == null || followup != null, "Follow-up voice requires follow-up text");
@@ -70,10 +84,32 @@ public final class TtsProbe extends Instrumentation {
             }
             boolean cancelAfterPcm = flag("cancelAfterPcm");
             require(!cancelAfterPcm || cancel, "Cancel after PCM requires cancellation");
+            require(!expectError || (!cancel && followup == null), "Error test requires an isolated request");
             int repetitions = Integer.parseInt(args.getString("repetitions", "1"));
             require(repetitions >= 1 && repetitions <= 12, "Repetitions must be from 1 to 12");
-            ProbeOptions options = new ProbeOptions(flag("trace"), flag("bypassCache"), cancelAfterPcm,
-                    flag("modularOnly"), flag("navigationPreview"),
+            Bundle request = new Bundle();
+            if (!flag("plain")) {
+                request.putBoolean("dev.animetts.fishOnly", true);
+                for (String key : new String[]{"trace", "bypassCache", "modularOnly", "navigationPreview"})
+                    request.putBoolean("dev.animetts." + key, flag(key));
+            } else {
+                require(!flag("bypassCache") && !flag("modularOnly") && !flag("trace") && !flag("navigationPreview"),
+                        "Plain mode excludes debug extras");
+            }
+            if (speak && !flag("audible")) request.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 0f);
+            if (!speak && "mp3".equals(extension)) {
+                // Exercise documented Android parameters used by the public HERE spatial example.
+                // They control the file request only. Actual player output remains muted.
+                request.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC);
+                request.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1f);
+            }
+            if (args.containsKey("rate"))
+                require(engine.setSpeechRate(Float.parseFloat(args.getString("rate"))) == TextToSpeech.SUCCESS,
+                        "Could not set speech rate");
+            if (args.containsKey("pitch"))
+                require(engine.setPitch(Float.parseFloat(args.getString("pitch"))) == TextToSpeech.SUCCESS,
+                        "Could not set pitch");
+            ProbeOptions options = new ProbeOptions(request, speak, flag("mediaPlayer"), cancelAfterPcm, expectError, invalid,
                     Integer.parseInt(args.getString("timeout", "240")), Integer.parseInt(args.getString("sampleRate", "44100")));
             File files = getTargetContext().getFilesDir();
             String filename = args.getString("outputPrefix", "probe");
@@ -84,12 +120,12 @@ public final class TtsProbe extends Instrumentation {
                 if (pass > 1 && alternate != null) {
                     require(engine.setVoice(voice) == TextToSpeech.SUCCESS, "Could not restore first voice");
                 }
-                synthesize(engine, text, new File(files, filename + suffix + ".wav"), cancel, options, prefix, report);
+                synthesize(engine, text, new File(files, filename + suffix + "." + extension), cancel, options, prefix, report);
                 if (followup != null) {
                     if (alternate != null) {
                         require(engine.setVoice(followupVoice) == TextToSpeech.SUCCESS, "Could not select follow-up voice");
                     }
-                    synthesize(engine, followup, new File(files, filename + "-followup" + suffix + ".wav"),
+                    synthesize(engine, followup, new File(files, filename + "-followup" + suffix + "." + extension),
                             false, options, prefix + "followup_", report);
                 }
             }
@@ -118,19 +154,24 @@ public final class TtsProbe extends Instrumentation {
         CountDownLatch finished = new CountDownLatch(1);
         CountDownLatch pcmOrTerminal = new CountDownLatch(1);
         AtomicReference<String> terminal = new AtomicReference<>("timeout");
-        AtomicLong firstTime = new AtomicLong();
-        AtomicLong lastTime = new AtomicLong();
+        AtomicLong startCallback = new AtomicLong();
+        AtomicLong begin = new AtomicLong();
+        AtomicReference<String> format = new AtomicReference<>();
         AtomicLong terminalTime = new AtomicLong();
-        AtomicLong pcmBytes = new AtomicLong();
-        long start = SystemClock.elapsedRealtime();
+        ProbeAudio audio = new ProbeAudio(options.sampleRate());
         engine.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-            @Override public void onStart(String utteranceId) {}
+            @Override public void onStart(String utteranceId) {
+                if (id.equals(utteranceId)) startCallback.compareAndSet(0, SystemClock.elapsedRealtime());
+            }
+            @Override public void onBeginSynthesis(String utteranceId, int rate, int encoding, int channels) {
+                if (id.equals(utteranceId)) {
+                    begin.compareAndSet(0, SystemClock.elapsedRealtime());
+                    format.set(rate + "/" + encoding + "/" + channels);
+                }
+            }
             @Override public void onAudioAvailable(String utteranceId, byte[] data) {
                 if (id.equals(utteranceId) && data.length > 0) {
-                    long now = SystemClock.elapsedRealtime();
-                    firstTime.compareAndSet(0, now);
-                    lastTime.accumulateAndGet(now, Math::max);
-                    pcmBytes.addAndGet(data.length);
+                    audio.accept(SystemClock.elapsedRealtime(), data);
                     pcmOrTerminal.countDown();
                 }
             }
@@ -146,14 +187,11 @@ public final class TtsProbe extends Instrumentation {
             @Override public void onError(String other, int code) { end(other, "error " + code); }
             @Override public void onStop(String other, boolean interrupted) { end(other, "stopped"); }
         });
-        Bundle request = new Bundle();
-        request.putBoolean("dev.animetts.fishOnly", true);
-        request.putBoolean("dev.animetts.trace", options.trace());
-        request.putBoolean("dev.animetts.bypassCache", options.bypassCache());
-        request.putBoolean("dev.animetts.modularOnly", options.modularOnly());
-        request.putBoolean("dev.animetts.navigationPreview", options.navigationPreview());
-        require(engine.synthesizeToFile(text, request, wav, id) == TextToSpeech.SUCCESS,
-                "Platform rejected synthesis request");
+        long start = SystemClock.elapsedRealtime();
+        int accepted = options.speak()
+                ? engine.speak(text, TextToSpeech.QUEUE_FLUSH, options.request(), id)
+                : engine.synthesizeToFile(text, options.request(), wav, id);
+        require(accepted == TextToSpeech.SUCCESS, "Platform rejected synthesis request");
         long cancelAt = 0;
         if (cancel) {
             if (options.cancelAfterPcm()) {
@@ -166,31 +204,104 @@ public final class TtsProbe extends Instrumentation {
         }
         boolean completed = finished.await(cancel ? 20 : Math.max(1, options.timeoutSeconds()), TimeUnit.SECONDS);
         report.putString(prefix + "callback", completed ? terminal.get() : "timeout");
-        report.putLong(prefix + "total_ms", SystemClock.elapsedRealtime() - start);
-        report.putLong(prefix + "pcm_bytes", pcmBytes.get());
-        long firstPcm = firstTime.get();
-        if (firstPcm != 0) {
-            report.putLong(prefix + "first_pcm_ms", firstPcm - start);
-            report.putLong(prefix + "last_pcm_ms", lastTime.get() - start);
+        report.putLong(prefix + "total_ms", (completed ? terminalTime.get() : SystemClock.elapsedRealtime()) - start);
+        if (begin.get() != 0) {
+            report.putLong(prefix + "begin_ms", begin.get() - start);
+            report.putString(prefix + "callback_hz_encoding_channels", format.get());
+        }
+        if (startCallback.get() != 0) report.putLong(prefix + "start_callback_ms", startCallback.get() - start);
+        if (!completed) engine.stop();
+        ProbeAudio.Sample sample = audio.snapshot();
+        report.putLong(prefix + "pcm_bytes", sample.bytes());
+        if (sample.chunks() != 0) {
+            report.putLong(prefix + "first_pcm_ms", sample.firstMs() - start);
+            report.putLong(prefix + "last_pcm_ms", sample.lastMs() - start);
+            report.putInt(prefix + "pcm_chunks", sample.chunks());
+            report.putInt(prefix + "pcm_peak", sample.peak());
+            report.putLong(prefix + "duration_ms", sample.durationMs());
+            report.putLong(prefix + "max_callback_gap_ms", sample.maxGapMs());
+            report.putLong(prefix + "pcm_deficit_ms", sample.deficitMs());
+        }
+        String header = null;
+        if (!options.speak()) {
+            header = ProbeAudio.inspect(wav, sample);
+            report.putString(prefix + "file_status", header);
+            report.putLong(prefix + "wav_bytes", wav.length());
         }
         require(completed, prefix + "TTS timed out");
         if (cancel) {
-            require(!options.cancelAfterPcm() || firstPcm != 0, prefix + "No PCM arrived before cancellation");
+            require(!options.cancelAfterPcm() || sample.chunks() != 0, prefix + "No PCM arrived before cancellation");
             require(cancelAt != 0, prefix + "Synthesis ended before cancellation with " + terminal.get());
             report.putLong(prefix + "cancel_to_callback_ms", terminalTime.get() - cancelAt);
             require("stopped".equals(terminal.get()), "Expected onStop, got " + terminal.get());
             return;
         }
+        if (options.expectError()) {
+            require(terminal.get().startsWith("error"), "Expected onError, got " + terminal.get());
+            if (options.invalidRequest()) {
+                require(terminal.get().equals("error " + TextToSpeech.ERROR_INVALID_REQUEST),
+                        "Wrong error code for blank input");
+                require(sample.bytes() == 0, "Audio emitted for invalid input");
+            }
+            return;
+        }
         require("done".equals(terminal.get()), prefix + "Synthesis ended with " + terminal.get());
-        require(firstPcm != 0, prefix + "No PCM callback");
-        try (RandomAccessFile audio = new RandomAccessFile(wav, "r")) {
-            require(audio.length() > 44 && audio.readInt() == 0x52494646, prefix + "Empty or non-RIFF output");
-            audio.seek(22);
-            int channels = Short.reverseBytes(audio.readShort());
-            int hz = Integer.reverseBytes(audio.readInt());
-            require(channels == 1 && hz == options.sampleRate(), prefix + "Unexpected audio format: " + channels + " / " + hz);
-            report.putInt(prefix + "sample_rate", hz);
-            report.putLong(prefix + "wav_bytes", audio.length());
+        require(startCallback.get() != 0, prefix + "No onStart");
+        require((options.sampleRate() + "/" + AudioFormat.ENCODING_PCM_16BIT + "/1").equals(format.get()),
+                prefix + "Unexpected onBeginSynthesis format");
+        require(sample.chunks() != 0 && !sample.unaligned() && sample.peak() > 0, prefix + "Missing, partial or silent PCM");
+        report.putInt(prefix + "sample_rate", options.sampleRate());
+        if (!options.speak()) {
+            require("RIFF_WAVE_PCM16".equals(header), prefix + "Invalid file output");
+            if (options.mediaPlayer()) playMuted(wav, sample.durationMs(), prefix, report);
+        }
+    }
+
+    private static void playMuted(File wav, long durationMs, String prefix, Bundle report)
+            throws IOException, InterruptedException {
+        long metadataMs = -1;
+        MediaMetadataRetriever metadata = new MediaMetadataRetriever();
+        try {
+            metadata.setDataSource(wav.getAbsolutePath());
+            String value = metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+            if (value != null) metadataMs = Long.parseLong(value);
+        } catch (RuntimeException e) {
+            // Still test playback in case the metadata reader alone fails to identify the format.
+            report.putString(prefix + "metadata_error", e.getClass().getSimpleName());
+        } finally {
+            metadata.release();
+        }
+        report.putLong(prefix + "metadata_duration_ms", metadataMs);
+        MediaPlayer player = new MediaPlayer();
+        CountDownLatch prepared = new CountDownLatch(1);
+        CountDownLatch finished = new CountDownLatch(1);
+        AtomicReference<String> error = new AtomicReference<>();
+        try {
+            player.setOnPreparedListener(mp -> prepared.countDown());
+            player.setOnCompletionListener(mp -> finished.countDown());
+            player.setOnErrorListener((mp, what, extra) -> {
+                error.set(what + "/" + extra);
+                prepared.countDown();
+                finished.countDown();
+                return true;
+            });
+            long start = SystemClock.elapsedRealtime();
+            player.setDataSource(wav.getAbsolutePath());
+            player.prepareAsync();
+            require(prepared.await(15, TimeUnit.SECONDS) && error.get() == null,
+                    "MediaPlayer failed to prepare " + error.get());
+            report.putLong(prefix + "media_prepare_ms", SystemClock.elapsedRealtime() - start);
+            int measured = player.getDuration();
+            report.putInt(prefix + "media_duration_ms", measured);
+            require(measured > 0 && Math.abs(measured - durationMs) <= 50, "MediaPlayer duration mismatch");
+            player.setVolume(0f, 0f);
+            player.start();
+            require(finished.await(durationMs + 10000, TimeUnit.MILLISECONDS) && error.get() == null,
+                    "MediaPlayer failed to finish " + error.get());
+            report.putString(prefix + "media_player", "completed_muted");
+            require(metadataMs > 0 && Math.abs(metadataMs - durationMs) <= 50, "Metadata duration mismatch");
+        } finally {
+            player.release();
         }
     }
 

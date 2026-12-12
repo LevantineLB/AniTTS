@@ -1,39 +1,29 @@
-# AniTTS v0.9.0
+# AniTTS v0.9.1 · HERE WeGo navigation
 
-AniTTS adds a dedicated **Navigation** page for preparing speech offline with your selected voice. Exact prepared instructions replay directly. Fish Audio and Qwen3-TTS also offer opt-in Japanese composition of cached clauses. The five existing model packs and inference options remain available.
+AniTTS can now prepare Japanese guidance in the wording WeGo actually sends, learn successful instructions locally and buffer uncached speech. **If WeGo is silent, turn off 3D spatial audio in WeGo’s voice options.** Spatial playback remains unresolved.
 
-## Prepare a navigation voice
+## Set up navigation
 
-- Choose the language, voice, and speech speed. For Japanese, select distance and maneuver categories or prepare a local street-name list in turn context. Import an exact instruction list for any language exposed by the selected engine.
-- Start the preparation batch from the app. Live TTS takes priority. Completed audio remains available after pause or cancellation, and you can resume pending work with the same voice and settings. The app estimates remaining time and storage after it has generated some audio.
-- **Hybrid navigation (experimental)** is off by default. It reuses compatible Japanese clauses only when their audio can be joined safely. Use **Preview named clauses** to generate and listen to pending names. Play and approve the specific recording under **Review cached names** before live Android TTS can use it in a composition.
-- **Play as Android navigation** and **Play full AI synthesis** let you compare the same instruction. Keep the last recording as a WAV if you want to compare it later. If parsing, a needed clip, or the join is uncertain, the selected engine receives the full original instruction. [Navigation guide](https://github.com/Noah-DxD/AniTTS/blob/v0.9.0/docs/V0.9-HYBRID-NAVIGATION.md)
+1. Select your engine, voice and speech settings. In **Navigation**, choose **HERE WeGo Japanese** and **Generate selected categories**. Essential coverage offers 19 complete phrases and 13 clips, including observed turns and related variants. Generic Japanese, OsmAnd Japanese and imported instructions are also available.
+2. Use **Review prepared pack** to hear the saved phrases and clips while stationary. Optional hybrid matching recognizes kanji, Arabic and full-width metric distances, decimal forms, immediate turns, chained maneuvers and lane wording. It retains complete compatible clauses. Uncertain matches go to full synthesis. Named clips still need review.
+3. For automatic reuse, open **Learning and request history**. Enable **Save detailed navigation text locally** and **Learn completed Japanese instructions**. Review the HERE-only history, listen to recordings and prepare selected or repeated misses. Completed speech can be promoted without generating it again. Live speech interrupts preparation.
+4. Choose **Settings → Playback**. Progressive remains the default. Fully buffered waits for the entire instruction. Adaptive measures incoming speech and holds slow requests until complete. Cached recordings bypass the wait.
 
-Prepared speech has a 64 MiB default budget. Learned speech has a separate 32 MiB default budget with least-recently-used eviction. Exact preparation checks a cooperative 90-second processing limit and a 30-second audio limit per item. Contextual preparation checks 45 seconds and 12 seconds of audio. Skipped clips stay eligible for a later retry.
+**Privacy**
 
-## Galaxy S25 Ultra measurements
+History and learning are off by default. Exact instructions and timestamps can reveal locations. The app keeps up to 200 request records outside Android backup. Diagnostic logcat events omit text. Exporting private text requires a separate choice. Clearing history leaves learned audio, prepared audio, preparation plans and exported files under separate controls.
 
-The preliminary Fish run used shared KV and the stateful DAC with eight CPU threads. Warm cache rows show the median and worst first-PCM callback time across three stationary requests.
+## Galaxy S25 Ultra results
 
-| Request source | First PCM, median / worst |
-| --- | ---: |
-| Exact prepared phrase | 2 / 5 ms |
-| Prepared phrase with recognized formatting variants | 4 / 8 ms |
-| Fully cached fixed-clause composition | 5 / 5 ms |
-| Cached named-clause composition in the preliminary probe | 9 / 9 ms |
+- In a stationary WeGo simulation, neither of the first two Fish requests hit cache. One was cancelled before PCM. After preparing that turn and learning the other, both hit. With spatial audio off and adaptive playback, both reached first PCM in 12 ms. A third unfamiliar named turn missed. These observations cannot establish general route coverage.
+- An independent six-cue test improved from four hits to six, with 9 ms median and 19 ms worst repeated first PCM. This was cached delivery.
+- The full Essential pack held 6.29 MiB of PCM. Finishing the pack with six entries already present took 167.050 seconds. Direct cached replays reached first PCM in 2 ms median for 19 whole phrases and 10 ms median for 11 compositions. Automatic readback matched only three of these 30 transcripts. Recognition errors and speech errors both affect this screen.
+- On a 5.759-second uncached Fish example, warm progressive delivery started at 2.220 seconds with a 7.644-second estimated PCM shortfall. Full and adaptive delivery reduced that shortfall to zero but delayed first PCM to 16.336 and 17.558 seconds. Either policy can be too late for a new maneuver.
+- Android file synthesis produced valid mono PCM16 WAV files that MediaPlayer could decode, including with an MP3 extension. Both spatial WeGo callbacks completed in the tested window. Actual spatial audibility and the cause of the reported silence remain unverified. WeGo routing had network available. Independent TTS tests ran offline.
+- All ten cold and warm WAVs across the five original configurations matched v0.9.0. No new model, weight change or neural acceleration is included. Automatic readback flagged ambiguous wording on some Japanese samples. **Check distances and directions yourself before relying on prepared speech.**
 
-Five prepared fixture items used about 0.93 MiB of PCM and took 37.677 s to prepare. In that probe, one previously unseen named clause spent 13.179 s in dynamic generation and reached first PCM in 13.187 s. The named measurements preceded the live review gate. Cache timings measure local playback preparation. The unseen-name case still had to run the selected model.
-
-Automatic readback matched the requested meaning in the screened 320-metre cached composition and third-exit roundabout clip. It found wording discrepancies in another exact prepared recording and in the screened named composition and full-sentence control. These checks are a pronunciation screen. Use stationary playback and compare the spoken distances, names, and directions before relying on any prepared speech. [Measurements, methodology, and scope](https://github.com/Noah-DxD/AniTTS/blob/v0.9.0/docs/V0.9-HYBRID-NAVIGATION.md)
-
-The independent Android TTS client passed offline exact and fixed-clause playback, pending-name fallback, cancellation and recovery. First PCM was 9, 2 and 2 ms for the exact cue, and 50, 5 and 4 ms for the fixed-clause turn. All ten cold and warm WAVs across the five original configurations matched v0.8. The 14-request mock route produced five complete-phrase hits, two fixed-clause hits and seven full-inference requests.
-
-## Fish acceleration and Qwen research
-
-The opt-in Fish vocoder CPU arena cut median full synthesis from 13.688 to 11.945 s in the matched Galaxy run. All 12 WAVs were byte-identical. Peak PSS increased by about 256 MiB. The option uses the existing weights and requires the stateful DAC. [Fish profile and full-synthesis results](https://github.com/Noah-DxD/AniTTS/blob/v0.9.0/docs/FISH-VOCODER-V09.md)
-
-The Qwen preparation screen saved one of two clips and used full synthesis for the two attempted joins. The separate bounded-waveform replay preserved exact PCM on the desktop and reached its standalone process timeout on the Galaxy. The app's Qwen modes use their existing codec execution. [Navigation results](https://github.com/Noah-DxD/AniTTS/blob/v0.9.0/docs/V0.9-HYBRID-NAVIGATION.md#qwen-navigation-and-preparation) · [Qwen replay](https://github.com/Noah-DxD/AniTTS/blob/v0.9.0/docs/QWEN-V09-OVERLAP.md)
+[Measurements and reproduction](https://github.com/Noah-DxD/AniTTS/blob/v0.9.1/docs/V0.9.1-HERE-COMPATIBILITY.md) · [Japanese patterns](https://github.com/Noah-DxD/AniTTS/blob/v0.9.1/docs/HERE-PATTERNS.md) · [HERE sources and privacy](https://github.com/Noah-DxD/AniTTS/blob/v0.9.1/docs/HERE-SOURCES.md)
 
 ## Install or update
 
-Download `AniTTS-v0.9.0-arm64-v8a.apk` and `SHA256SUMS.txt`. Verify the SHA-256 checksum, then open the APK or run `adb install -r AniTTS-v0.9.0-arm64-v8a.apk`. AniTTS requires an ARM64 device running Android 10 or later. Model packs are installed separately. [Setup](https://github.com/Noah-DxD/AniTTS/blob/v0.9.0/README.md#install-the-app-and-a-model) · [Model terms](https://github.com/Noah-DxD/AniTTS/blob/v0.9.0/THIRD_PARTY_NOTICES.md) · [Changelog](https://github.com/Noah-DxD/AniTTS/blob/v0.9.0/CHANGELOG.md)
+Download `AniTTS-v0.9.1-arm64-v8a.apk` and `SHA256SUMS.txt`. Verify the SHA-256 checksum, then open the APK or run `adb install -r AniTTS-v0.9.1-arm64-v8a.apk`. Requires ARM64 and Android 10 or later. This APK uses the v0.9.0 release signing certificate. A debug installation needs an update signed with its own key. Do not uninstall a debug build containing private data to resolve a signature conflict. Model packs and voices are separate. [Setup](https://github.com/Noah-DxD/AniTTS/blob/v0.9.1/README.md#install-the-app-and-a-model) · [Model terms](https://github.com/Noah-DxD/AniTTS/blob/v0.9.1/THIRD_PARTY_NOTICES.md) · [Changelog](https://github.com/Noah-DxD/AniTTS/blob/v0.9.1/CHANGELOG.md)

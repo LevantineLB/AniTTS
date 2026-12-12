@@ -289,7 +289,7 @@ internal class NavigationClipStore(
                 digest.update(ByteBuffer.allocate(Int.SIZE_BYTES).putInt(bytes.size).array())
                 digest.update(bytes)
             }
-            return digest.digest().joinToString("") { "%02x".format(it) }
+            return digest.digest().lowercaseHex()
         }
     }
 }

@@ -4,7 +4,8 @@ internal data class NavigationPreparationItem(
     val text: String,
     val context: String? = null,
     val category: String = "speech",
-    val label: String = text
+    val label: String = text,
+    val rate: Int? = null
 )
 
 internal data class NavigationPreparationProgress(

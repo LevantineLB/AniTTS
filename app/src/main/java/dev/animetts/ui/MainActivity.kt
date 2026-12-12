@@ -35,10 +35,13 @@ import dev.animetts.tts.NavigationCatalog
 import dev.animetts.tts.NavigationClipStore
 import dev.animetts.tts.NavigationPreparationItem
 import dev.animetts.tts.NavigationSegment
-import dev.animetts.tts.NavigationSynthesis
 import dev.animetts.tts.NavigationText
 import dev.animetts.tts.OfflineFallback
 import dev.animetts.tts.Runtime
+import dev.animetts.tts.PlaybackPolicy
+import dev.animetts.tts.RequestHistory
+import dev.animetts.tts.RequestRecord
+import org.json.JSONArray
 import dev.animetts.tts.languages
 import dev.animetts.tts.voiceId
 import org.json.JSONObject
@@ -72,6 +75,12 @@ class MainActivity : Activity() {
     private var navigationCoverage = NavigationCatalog.DistanceCoverage.ESSENTIAL
     private var navigationCategories = NavigationCatalog.Category.entries.toMutableSet()
     private var navigationProgress: TextView? = null
+    private var exportRequestText = false
+    private var exportHereOnly = true
+    private var historyFilter = 0
+    private var hereOnly: Boolean? = null
+    private var historyLimit = 12
+    private val pendingInstructions = mutableSetOf<String>()
     private var modelPage: BackendId? = null
     private var pendingImport: BackendId? = null
     private var samplePlayer: MediaPlayer? = null
@@ -198,7 +207,7 @@ class MainActivity : Activity() {
         out.putString("image", draftImage?.toString()); out.putInt("draftTemperature", draftTemperature)
         out.putInt("draftTopP", draftTopP); out.putString("exportId", exportId)
     }
-    override fun onResume() { super.onResume(); if (::page.isInitialized && screen in listOf("Home", "Models", "Benchmark", "Settings", "Navigation")) render() }
+    override fun onResume() { super.onResume(); if (::page.isInitialized && screen in listOf("Home", "Models", "Benchmark", "Settings", "Navigation", "Learning")) render() }
     override fun onPause() {
         handler.removeCallbacks(updateTransfer); handler.removeCallbacks(updateBenchmark); handler.removeCallbacks(updateNavigation)
         stopSample(); super.onPause()
@@ -213,6 +222,7 @@ class MainActivity : Activity() {
             "Comparison" -> navigate("Saved comparisons")
             "Saved comparisons" -> navigate("Benchmark")
             "Benchmark" -> navigate("Test")
+            "Learning" -> navigate("Navigation")
             "Navigation" -> navigate("Settings")
             else -> super.onBackPressed()
         }
@@ -363,6 +373,7 @@ class MainActivity : Activity() {
             "Home" -> home(); "Voices" -> voices(); "Test" -> test(); "Models" -> models()
             "Benchmark" -> benchmark(); "Saved comparisons" -> comparisonHistory()
             "Navigation" -> navigationPage()
+            "Learning" -> learningPage()
             "Comparison" -> comparison(); else -> settings()
         }
         val nav = row()
@@ -796,7 +807,9 @@ class MainActivity : Activity() {
             if (it && rt.models.ready) rt.preload() else rt.release()
         }
         val cache = block()
-        label(cache, "Speech cache", 20, ink, true)
+        label(cache, "Playback and speech cache", 20, ink, true)
+        playbackOptions(cache)
+        button(cache, "Learning and request diagnostics") { navigate("Learning") }
         slider(cache, "Storage limit", options.cacheMb, 0, 1024, " MiB") {
             options.data.edit().putInt("cacheMb", it).apply()
             rt.trimCache()
@@ -832,6 +845,162 @@ class MainActivity : Activity() {
         toggle(diag, "Log timing locally", options.logging) { options.data.edit().putBoolean("logging", it).apply() }
         button(diag, "Delete timing log") { rt.clearLogs(); Toast.makeText(this, "Timing log cleared", Toast.LENGTH_SHORT).show() }
     }
+    private fun playbackOptions(box: LinearLayout) {
+        val policies = arrayOf("Progressive", "Fully buffered", "Adaptive")
+        val current = rt.prefs.playbackPolicy
+        button(box, "Playback · ${policies[current.ordinal]}") {
+            AlertDialog.Builder(this).setTitle("Playback for uncached speech")
+                .setItems(policies) { _, i ->
+                    rt.prefs.data.edit().putString("playback", PlaybackPolicy.entries[i].name).apply()
+                    render()
+                }.show()
+        }
+        label(box, when (current) {
+            PlaybackPolicy.PROGRESSIVE -> "Starts early. Slow models can pause during playback."
+            PlaybackPolicy.FULL -> "Waits for the entire request to prevent generation gaps."
+            PlaybackPolicy.ADAPTIVE -> "Buffers slow requests. Starts earlier when measured delivery has enough reserve."
+        } + " Cached audio starts immediately. Any enabled fallback deadline applies to first playback PCM.")
+    }
+
+    private fun prepareHistory(rows: List<RequestRecord>) {
+        val eligible = RequestHistory.candidates(rows)
+        require(eligible.isNotEmpty()) { "No matching Japanese requests to prepare" }
+        AlertDialog.Builder(this).setTitle("Prepare ${eligible.size} complete instructions?")
+            .setMessage("Uses each original speech rate. Matching recordings will be reused. This creates a separate local preparation plan that survives history deletion.")
+            .setNegativeButton("Cancel", null).setPositiveButton("Prepare") { _, _ ->
+                guarded {
+                    check(eligible.all(rt::matches)) { "Restore the original engine, voice and settings first" }
+                    val items = eligible.map { NavigationPreparationItem(requireNotNull(it.text), rate = it.speed) }
+                    NavigationPreparationService.start(this, items, 100, Locale.JAPAN)
+                    pendingInstructions.clear()
+                    navigate("Navigation")
+                }
+            }.show()
+    }
+
+    private fun learningPage() {
+        val box = block()
+        button(box, "Back to Navigation") { navigate("Navigation") }
+        val prefs = rt.prefs
+        label(box, "Private request history", 18, ink, true)
+        label(box, "Exact requests can reveal locations and street names. History keeps the last 200 events outside backup. Only uniquely identified navigation apps can supply text. Redacted diagnostics can cover other clients.")
+        toggle(box, "Save detailed navigation text locally", prefs.history) { enabled ->
+            val editor = prefs.data.edit().putBoolean("navigationHistory", enabled)
+            if (!enabled) editor.putBoolean("autoLearn", false)
+            editor.apply()
+            render()
+        }
+        if (prefs.history) {
+            toggle(box, "Learn completed Japanese instructions", prefs.autoLearn) {
+                if (prefs.learnedNavigationMb > 0) prefs.data.edit().putBoolean("autoLearn", it).apply()
+                else alert("Increase learned storage in Navigation first")
+                render()
+            }
+            label(box, "Saves successful new full speech in the background under the learned limit. Audio remains until evicted or cleared separately in Navigation.")
+        }
+        toggle(box, "Request diagnostics · no text in logcat", prefs.diagnostics) {
+            prefs.data.edit().putBoolean("diagnostics", it).apply()
+        }
+        val filterHere = hereOnly ?: (prefs.navigationProfile == NavigationCatalog.Profile.HERE)
+        toggle(box, "Show and export only HERE WeGo", filterHere) {
+            hereOnly = it
+            pendingInstructions.clear()
+            render()
+        }
+        val rows = requestRows(filterHere)
+        val navigation = rows.filter { it.text != null }
+        val candidates = RequestHistory.candidates(navigation)
+        val scopes = candidates.map { it.speed }.distinct().associateWith { rate ->
+            runCatching { rt.navigationPreparationScope(rate) }.getOrNull()
+        }
+        val compatible = candidates.filter { it.language == "ja-JP" && it.scope == scopes[it.speed] }
+        val pending = compatible.filter { !rt.preparedFor(requireNotNull(it.text), it.speed) }
+        val counts = navigation.filter { it.reusable }.groupingBy { it.key }.eachCount()
+        val frequent = pending.filter { counts.getValue(it.key) >= 2 }
+        pendingInstructions.retainAll(pending.map { it.id }.toSet())
+        val completedHits = rows.count { it.hit && it.success }
+        val percentage = if (rows.isEmpty()) "—" else "${100 * completedHits / rows.size}%"
+        label(box, "${rows.size} requests · $completedHits completed hits ($percentage) · " +
+            "${rows.count { !it.hit }} misses · ${rows.count { it.cancelled }} cancelled")
+        label(box, "${pending.size} compatible instructions available to prepare · ${frequent.size} repeated. A PCM deficit estimates supply gaps, not audible pauses.")
+        val canStart = !busy && !NavigationPreparationService.state.running && rt.models.ready
+        button(box, "Prepare frequent instructions", canStart && frequent.isNotEmpty()) { prepareHistory(frequent) }
+        button(box, "Prepare selected", canStart) { prepareHistory(pending.filter { it.id in pendingInstructions }) }
+        button(box, "Refresh") { render() }
+        button(box, "Export diagnostics", rows.isNotEmpty() && !busy) {
+            val options = if (prefs.history) arrayOf("Redacted timings", "Include private navigation text") else arrayOf("Redacted timings")
+            AlertDialog.Builder(this).setTitle("Choose a local folder on this device").setItems(options) { _, i ->
+                exportRequestText = i == 1
+                exportHereOnly = filterHere
+                create(EXPORT_HISTORY, "application/json", "AniTTS-diagnostics.json")
+            }.show()
+        }
+        button(box, "Clear all apps’ request history", rt.history.all().isNotEmpty()) {
+            confirm("Delete every app’s request records, including hidden rows? Saved audio and preparation plans are separate.") {
+                rt.history.clear()
+                pendingInstructions.clear()
+                render()
+            }
+        }
+        val filters = arrayOf("Recent", "Cache hits and learned", "Unrecognized", "Cache misses", "Repeated", "PCM deficit", "Pending preparation", "Cancelled or failed")
+        button(box, "Show · ${filters[historyFilter]}") {
+            AlertDialog.Builder(this).setItems(filters) { _, index ->
+                historyFilter = index
+                historyLimit = 12
+                render()
+            }.show()
+        }
+        val display = when (historyFilter) {
+            1 -> rows.filter { it.success && (it.hit || it.saved) }
+            2 -> rows.filter { it.parser == "unsupported" }
+            3 -> rows.filterNot { it.hit }
+            4 -> candidates.filter { counts.getValue(it.key) >= 2 }
+            5 -> rows.filter { it.deficitMs > 0 }
+            6 -> pending
+            7 -> rows.filterNot { it.success }
+            else -> rows
+        }
+        val voices = rt.profiles.list().associate { it.id to it.name }
+        val date = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+        for (record in display.take(historyLimit)) {
+            val item = block()
+            label(item, record.text ?: "Text withheld", 17, ink, true)
+            label(item, "${date.format(Date(record.time))} · ${record.caller ?: "Unknown client"} · UID ${record.uid}")
+            label(item, "${record.engine} · ${voices[record.voice] ?: record.requestedVoice} · ${record.language} · speed ${record.speed}% · pitch ${record.pitch}%")
+            label(item, "${record.status} · ${record.source} · ${record.policy}\n${record.parser} · ${record.reason}" +
+                (if (record.saved) " · learned" else ""), color = accent)
+            fun ms(value: Long) = if (value >= 0) "$value ms" else "—"
+            label(item, "First PCM ${ms(record.firstMs)} · total ${ms(record.totalMs)} · supply deficit ${ms(record.deficitMs)}\n" +
+                "Model ${ms(record.modelMs)} · reference ${ms(record.referenceMs)} · buffer ${ms(record.bufferedMs)}\n" +
+                "${record.config} · language result ${record.availability ?: "—"}")
+            if (record.reusable) {
+                label(item, "${counts[record.key]} requests with matching settings")
+                val candidate = pending.firstOrNull { it.key == record.key }
+                if (candidate != null) {
+                    toggle(item, "Select for preparation", candidate.id in pendingInstructions) {
+                        if (it) pendingInstructions.add(candidate.id) else pendingInstructions.remove(candidate.id)
+                    }
+                    button(item, "Prepare this instruction", canStart) { prepareHistory(listOf(record)) }
+                }
+                if (compatible.any { it.key == record.key }) {
+                    button(item, "Listen to saved recording", !busy) {
+                        var wave: File? = null
+                        background("Reading recording…", { wave = rt.reviewInstruction(record) }, {
+                            guarded { playSample(requireNotNull(wave), temporary = true) {} }
+                        })
+                    }
+                    button(item, "Stop playback") { stopSample() }
+                } else label(item, "Select the original voice, model and settings to prepare this request.")
+            }
+            button(item, "Delete record") { rt.history.delete(record.id); render() }
+        }
+        if (display.size > historyLimit) button(block(), "Show more") { historyLimit += 12; render() }
+    }
+
+    private fun requestRows(filterHere: Boolean) = rt.history.all().filter {
+        !filterHere || it.caller == "com.here.app.maps"
+    }
+
     private fun navigationProgressText(): String {
         val state = NavigationPreparationService.state
         val progress = state.progress
@@ -851,7 +1020,23 @@ class MainActivity : Activity() {
         val canPrepare = !busy && !active && voice != null && rt.models.ready
         val locale = navigationLocale()
         val japanese = locale == Locale.JAPAN
+        val profile = rt.prefs.navigationProfile
         label(box, rt.backend.label, 18, ink, true)
+        button(box, "Navigation profile · ${profile.label}") {
+            val choices = NavigationCatalog.Profile.entries
+            AlertDialog.Builder(this).setTitle("Navigation voice pack")
+                .setItems(choices.map { it.label }.toTypedArray()) { _, index ->
+                    val choice = choices[index]
+                    navigationLanguage = 0
+                    navigationCategories = choice.categories.toMutableSet()
+                    rt.prefs.data.edit().putString("navigationProfile", choice.name).apply()
+                    if (choice == NavigationCatalog.Profile.HERE) navigationPreview = NavigationCatalog.HERE_OBSERVED
+                    render()
+                }.show()
+        }
+        if (profile == NavigationCatalog.Profile.HERE) {
+            label(box, "In HERE WeGo, turn off spatial audio if guidance is silent. The starter pack includes observed cues and related variants. Use Learning for your actual instructions.", color = accent)
+        }
         button(box, "Language · ${locale.getDisplayLanguage(Locale.ENGLISH)}") {
             val options = languages.withIndex().filter { rt.supports(it.value) }
             AlertDialog.Builder(this).setTitle("Navigation language").setItems(
@@ -868,16 +1053,33 @@ class MainActivity : Activity() {
         }
         toggle(box, "Hybrid navigation (experimental)", rt.prefs.hybridNavigation) {
             rt.prefs.data.edit().putBoolean("hybridNavigation", it).apply()
+            render()
         }
         toggle(box, "Generate new names when previewing", rt.prefs.generateNavigationClips) {
             rt.prefs.data.edit().putBoolean("generateNavigationClips", it).apply()
         }
-        label(box, "Fish and Qwen buffer the whole instruction before playback. Live hybrid speech uses names you have reviewed. Other names use full synthesis.")
+        label(box, "Hybrid joins use complete buffered audio and reviewed names. Missing cues use your full synthesis policy.")
+        playbackOptions(box)
+        val ready = block()
+        label(ready, "Navigation readiness", 18, ink, true)
+        fun checkItem(ok: Boolean, name: String) = label(ready, (if (ok) "✓  " else "○  ") + name, color = if (ok) accent else quiet)
+        checkItem(rt.models.ready, "Offline model installed")
+        checkItem(voice != null, "Reference voice selected")
+        checkItem(android.provider.Settings.Secure.getString(contentResolver, "tts_default_synth") == packageName, "AniTTS is the preferred engine")
+        checkItem(rt.prefs.hybridNavigation && rt.backend in setOf(BackendId.FISH, BackendId.QWEN) && japanese, "Japanese clause matching enabled")
+        if (profile == NavigationCatalog.Profile.HERE && japanese) {
+            checkItem(rt.preparedFor(NavigationCatalog.HERE_OBSERVED, navigationSpeed), "Reported HERE instruction prepared at $navigationSpeed%")
+        }
+        checkItem(rt.prefs.autoLearn, "Automatic learning (optional)")
+        val recent = requestRows(profile == NavigationCatalog.Profile.HERE).filter { it.text != null }
+        if (recent.isNotEmpty()) label(ready, "${recent.size} requests · ${recent.count { it.hit && it.success }} cache hits · ${recent.count { it.cancelled }} cancelled")
+        button(ready, "Learning and request history") { navigate("Learning") }
 
         val prepare = block()
-        if (japanese) {
+        val builtIn = japanese && profile != NavigationCatalog.Profile.CUSTOM
+        if (builtIn) {
             label(prepare, "Prepare a Japanese voice pack", 18, ink, true)
-            for (category in NavigationCatalog.Category.entries) {
+            for (category in profile.categories) {
                 toggle(prepare, title(category.name), category in navigationCategories) {
                     if (it) navigationCategories.add(category) else navigationCategories.remove(category)
                 }
@@ -891,12 +1093,13 @@ class MainActivity : Activity() {
             }
         }
         slider(prepare, "Speech speed", navigationSpeed, 50, 200, "%") { navigationSpeed = it }
-        if (japanese) button(prepare, "Generate selected categories", canPrepare) {
-            val phrases = NavigationCatalog.phrases(navigationCategories, navigationCoverage)
-            val fragments = NavigationCatalog.fragments(navigationCategories, navigationCoverage)
-            startNavigationPreparation(phrases.map { NavigationPreparationItem(it) } + fragments.map {
-                NavigationPreparationItem(it, NavigationSynthesis.FIXED_CONTEXT, "distance")
-            })
+        if (builtIn) {
+            fun pack() = NavigationCatalog.items(navigationCategories, navigationCoverage, profile)
+            button(prepare, "Generate selected categories", canPrepare) { startNavigationPreparation(pack()) }
+            label(prepare, "A saved cue can still mispronounce a distance or turn. Listen while stationary before using it.")
+            button(prepare, "Review prepared pack", !busy && voice != null) {
+                reviewPreparedPack(pack(), navigationSpeed)
+            }
         }
         navigationProgress = label(prepare, navigationProgressText(), color = accent)
         if (active) {
@@ -928,7 +1131,9 @@ class MainActivity : Activity() {
                 val names = navigationNames.lineSequence().map(String::trim).filter(String::isNotEmpty).distinct().toList()
                 val prepared = names.flatMap { name ->
                     listOf("左折", "右折").mapNotNull { turn ->
-                        val named = NavigationText.parse("100メートル先、${name}を${turn}してください。")?.segments
+                        val instruction = if (profile == NavigationCatalog.Profile.HERE)
+                            "百メートル進んだ後、${name}へ${turn}します。" else "100メートル先、${name}を${turn}してください。"
+                        val named = NavigationText.parse(instruction)?.segments
                             ?.filterIsInstance<NavigationSegment.Dynamic>()?.singleOrNull() ?: return@mapNotNull null
                         NavigationPreparationItem(named.text, named.context, named.context.substringBefore('/'), named.name)
                             .takeIf { named.name == name }
@@ -986,8 +1191,7 @@ class MainActivity : Activity() {
         if (voice != null) button(cache, "Clear learned clips for this voice", !busy) {
             var categories = emptyList<String>()
             background("Reading clip categories…", {
-                categories = rt.namedNavigation(voice.id).filter { it.kind == NavigationClipStore.Kind.LEARNED }
-                    .map { it.category }.distinct().sorted()
+                categories = rt.learnedCategories(voice.id)
             }, {
                 if (categories.isEmpty()) alert("No learned clips to clear")
                 else AlertDialog.Builder(this).setTitle("Clear learned audio")
@@ -1004,6 +1208,25 @@ class MainActivity : Activity() {
                 background("Clearing prepared audio…", { rt.clearPreparedNavigation() })
             }
         }
+    }
+
+    private fun reviewPreparedPack(items: List<NavigationPreparationItem>, rate: Int) {
+        var saved = emptyList<Runtime.PackRecording>()
+        background("Finding prepared recordings…", { saved = rt.packRecordings(items, rate) }, {
+            if (screen != "Navigation" || isFinishing) return@background
+            if (saved.isEmpty()) {
+                alert("No prepared audio for these categories, voice, speed and model settings.")
+                return@background
+            }
+            val labels = saved.map { if (it.item.context == null) it.item.text else "Clip · ${it.item.text}" }
+            AlertDialog.Builder(this).setTitle("Listen · ${saved.size} of ${items.size} saved at $rate%")
+                .setSingleChoiceItems(labels.toTypedArray(), -1) { _, i ->
+                    guarded {
+                        stopSample()
+                        playSample(saved[i].openWave(), temporary = true)
+                    }
+                }.setNegativeButton("Stop and close", null).setOnDismissListener { stopSample() }.show()
+        })
     }
 
     private fun reviewNavigationClip(entry: NavigationClipStore.Entry) {
@@ -1045,7 +1268,9 @@ class MainActivity : Activity() {
     }
     private fun create(code: Int, mime: String, name: String) {
         startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime)
-            .putExtra(Intent.EXTRA_TITLE, name), code)
+            .putExtra(Intent.EXTRA_TITLE, name).apply {
+                if (code == EXPORT_HISTORY) putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+            }, code)
     }
     private fun documentName(uri: Uri) = runCatching {
         contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
@@ -1059,6 +1284,19 @@ class MainActivity : Activity() {
         if (result != RESULT_OK) return
         guarded {
             when (code) {
+                EXPORT_HISTORY -> {
+                    val detailed = exportRequestText && rt.prefs.history
+                    exportRequestText = false
+                    background("Exporting local diagnostics…", {
+                        val json = JSONArray()
+                        for (record in requestRows(exportHereOnly)) {
+                            val row = record.json()
+                            if (detailed && rt.prefs.history) row.put("text", record.text)
+                            json.put(row)
+                        }
+                        requireNotNull(contentResolver.openOutputStream(uri, "wt")).bufferedWriter().use { it.write(json.toString(2)) }
+                    })
+                }
                 AUDIO -> { draftAudio = uri; render() }
                 IMAGE -> { draftImage = uri; render() }
                 NAVIGATION_NAMES, NAVIGATION_INSTRUCTIONS -> {
@@ -1132,6 +1370,6 @@ class MainActivity : Activity() {
         const val AUDIO = 10; const val IMAGE = 11; const val TRANSCRIPT = 12; const val MODEL_DIR = 13
         const val MODEL_ZIP = 14; const val IMPORT_PROFILE = 15; const val EXPORT_PROFILE = 16; const val EXPORT_WAV = 17
         const val COMPARISON_WAV = 18; const val COMPARISON_ZIP = 19
-        const val NAVIGATION_NAMES = 20; const val NAVIGATION_INSTRUCTIONS = 21
+        const val NAVIGATION_NAMES = 20; const val NAVIGATION_INSTRUCTIONS = 21; const val EXPORT_HISTORY = 22
     }
 }
