@@ -48,12 +48,13 @@ class NavigationPreparationService : Service() {
             context: Context, items: List<NavigationPreparationItem>, speed: Int, locale: Locale
         ) = synchronized(lock) {
             check(!state.running) { "A navigation pack is already being prepared" }
-            val unique = items.distinctBy { it.text to it.context }
+            check(!hasPlan(context)) { "Resume or cancel the previous plan before preparing new instructions" }
+            val unique = items.distinctBy { Triple(it.text, it.context, it.rate ?: speed) }
             require(unique.size in 1..600) { "Choose between 1 and 600 phrases" }
             val document = JSONObject().put("scope", Runtime.get(context).navigationPreparationScope(speed, locale))
                 .put("speed", speed).put("language", locale.toLanguageTag()).put("items", JSONArray().apply {
                     for (item in unique) put(JSONObject().put("text", item.text).put("context", item.context)
-                        .put("category", item.category).put("label", item.label))
+                        .put("category", item.category).put("label", item.label).put("rate", item.rate))
                 })
             val file = plan(context)
             val stream = file.startWrite()
@@ -127,7 +128,7 @@ class NavigationPreparationService : Service() {
                 val requested = List(items.length()) { index ->
                     val entry = items.getJSONObject(index)
                     NavigationPreparationItem(entry.getString("text"), if (entry.isNull("context")) null else entry.getString("context"),
-                        entry.getString("category"), entry.getString("label"))
+                        entry.getString("category"), entry.getString("label"), if (entry.isNull("rate")) null else entry.getInt("rate"))
                 }
                 var previous = 0L
                 val locale = Locale.forLanguageTag(json.optString("language", "ja-JP"))

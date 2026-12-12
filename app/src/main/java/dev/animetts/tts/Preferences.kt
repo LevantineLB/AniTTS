@@ -12,6 +12,15 @@ class Preferences(context: Context) {
     val arenaFish get() = data.getBoolean("arenaFish", false)
     val causalQwen get() = data.getBoolean("causalQwen", false)
     val hybridNavigation get() = data.getBoolean("hybridNavigation", false)
+    val navigationProfile get() = NavigationCatalog.Profile.entries.firstOrNull {
+        it.name == data.getString("navigationProfile", null)
+    } ?: NavigationCatalog.Profile.GENERIC
+    internal val playbackPolicy get() = PlaybackPolicy.entries.firstOrNull {
+        it.name == data.getString("playback", null)
+    } ?: PlaybackPolicy.PROGRESSIVE
+    val diagnostics get() = data.getBoolean("diagnostics", false)
+    val history get() = data.getBoolean("navigationHistory", false)
+    val autoLearn get() = history && data.getBoolean("autoLearn", false) && learnedNavigationMb > 0
     val generateNavigationClips get() = data.getBoolean("generateNavigationClips", false)
     val learnedNavigationMb get() = data.getInt("learnedNavigationMb", 32).coerceIn(0, 256)
     val preparedNavigationMb get() = data.getInt("preparedNavigationMb", 64).coerceIn(16, 512)

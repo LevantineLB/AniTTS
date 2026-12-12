@@ -41,6 +41,26 @@ class MatrixInstrumentation : Instrumentation() {
             val models = ModelManager(targetContext)
             val profiles = ProfileStore(targetContext)
             when (arguments.getString("mode")) {
+                "navigation-test-options" -> {
+                    // Test runner only. Preserve absent settings as well as their explicit values.
+                    val prefs = Runtime.get(targetContext).prefs.data
+                    val change = prefs.edit()
+                    val flags = listOf("navigationHistory", "diagnostics", "autoLearn", "sharedFish", "statefulFish",
+                        "arenaFish", "causalQwen", "hybridNavigation")
+                    for (key in flags + listOf("playback", "backend")) {
+                        result.putString(key, prefs.all[key]?.toString() ?: "unset")
+                        val value = arguments.getString(key) ?: continue
+                        when {
+                            value == "unset" -> change.remove(key)
+                            key in flags -> change.putBoolean(key, value.toBooleanStrict())
+                            key == "playback" -> change.putString(key, dev.animetts.tts.PlaybackPolicy.valueOf(value).name)
+                            else -> change.putString(key, BackendId.valueOf(value).name)
+                        }
+                    }
+                    check(change.commit())
+                    finish(Activity.RESULT_OK, result)
+                    return
+                }
                 "fish-transformer-probe" -> {
                     runFishTransformerProbe(arguments, models, profiles, output, result)
                     finish(Activity.RESULT_OK, result)

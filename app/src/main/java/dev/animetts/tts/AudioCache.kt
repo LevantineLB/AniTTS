@@ -13,7 +13,7 @@ internal class AudioCache(private val root: File) {
             digest.update(java.nio.ByteBuffer.allocate(4).putInt(bytes.size).array())
             digest.update(bytes)
         }
-        val key = digest.digest().joinToString("") { "%02x".format(it) }
+        val key = digest.digest().lowercaseHex()
         return File(File(root, profile), "$key.pcm")
     }
 
@@ -98,4 +98,16 @@ internal class AudioCache(private val root: File) {
     }
 
     fun forget(profile: String) { if (profile.matches(Regex("[a-zA-Z0-9_-]+"))) File(root, profile).deleteRecursively() }
+}
+
+/** Lowercase SHA-256 keys must remain identical to v0.9.0, including leading zeroes. */
+internal fun ByteArray.lowercaseHex(): String {
+    val digits = "0123456789abcdef"
+    val chars = CharArray(size * 2)
+    for (i in indices) {
+        val byte = get(i).toInt() and 255
+        chars[i * 2] = digits[byte ushr 4]
+        chars[i * 2 + 1] = digits[byte and 15]
+    }
+    return String(chars)
 }

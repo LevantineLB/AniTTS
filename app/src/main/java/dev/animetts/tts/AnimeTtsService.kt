@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.os.Bundle
+import android.os.SystemClock
+import android.util.Log
 import android.speech.tts.SynthesisCallback
 import android.speech.tts.SynthesisRequest
 import android.speech.tts.TextToSpeech
@@ -74,12 +76,36 @@ class AnimeTtsService : TextToSpeechService() {
             LiveSynthesisTrace(rt.prefs.statefulFish)
         } else null
         val ownRequest = request.callerUid == applicationInfo.uid
+        val start = SystemClock.elapsedRealtime()
+        val epoch = rt.history.epoch
+        val details = !ownRequest && rt.prefs.diagnostics
+        val policy = rt.prefs.playbackPolicy
+        val incoming = request.charSequenceText.toString()
+        val report = if (!ownRequest && (details || rt.prefs.history)) {
+            val caller = runCatching { packageManager.getPackagesForUid(request.callerUid)?.singleOrNull() }.getOrNull()
+            val detailed = rt.prefs.history && NavigationCallers.accepted(caller, debug)
+            if (details || detailed) {
+                val locale = language(request.language)?.toLanguageTag() ?: "unknown"
+                val selection = when {
+                    request.voiceName.isNullOrBlank() -> "implicit"
+                    request.voiceName.startsWith("active:") -> "active"
+                    else -> "specific"
+                }
+                RequestRecord(request.callerUid, caller, locale, selection, rt.backend.name,
+                    request.speechRate, request.pitch, policy.name, incoming.takeIf { detailed })
+            } else null
+        } else null
+        fun event(phase: String) {
+            if (details && report != null && rt.prefs.diagnostics)
+                Log.i("AniTTS", "id=${report.id} event=$phase elapsedMs=${SystemClock.elapsedRealtime() - start}")
+        }
+        event("start uid=${request.callerUid} package=${report?.caller} language=${report?.language} voice=${report?.requestedVoice} policy=$policy")
         val navigationPreview = ownRequest && request.params.getBoolean("dev.animetts.navigationPreview")
         val job = Job(trace,
             bypassCache = (ownRequest && request.params.getBoolean("dev.animetts.fullSynthesis")) ||
                 (debug && request.params.getBoolean("dev.animetts.bypassCache")),
             skipWholeNavigation = navigationPreview || (debug && request.params.getBoolean("dev.animetts.modularOnly")),
-            navigationPreview = navigationPreview)
+            navigationPreview = navigationPreview, playback = policy, report = report, epoch = epoch)
         current.set(job)
         try {
             require(!request.params.getBoolean(OfflineFallback.MARKER, false))
@@ -89,7 +115,8 @@ class AnimeTtsService : TextToSpeechService() {
                 require(name.contains(':'))
                 requireNotNull(languages.firstOrNull { it.toLanguageTag() == name.substringAfter(':') })
             } else requireNotNull(language(request.language ?: loaded.takeIf { rt.supports(it) }?.language ?: "ja"))
-            val text = request.charSequenceText.toString()
+            if (report != null) report.availability = onIsLanguageAvailable(locale.language, locale.country, request.variant)
+            val text = incoming
             require(text.isNotBlank())
             var format: Format? = null
             val options = if (request.params.containsKey("dev.animetts.temperature")) dev.animetts.engine.GenerationSettings(
@@ -100,7 +127,10 @@ class AnimeTtsService : TextToSpeechService() {
                 if (job.stopped.get()) throw CancellationException()
                 if (format == null) {
                     trace?.consumer("callback-start")
-                    if (callback.start(audio.rate, audio.encoding, audio.channels) != TextToSpeech.SUCCESS) throw CancellationException()
+                    if (callback.start(audio.rate, audio.encoding, audio.channels) != TextToSpeech.SUCCESS) {
+                        report?.error = "callback start failed"
+                        throw CancellationException()
+                    }
                     format = audio
                 }
                 check(format == audio)
@@ -115,32 +145,49 @@ class AnimeTtsService : TextToSpeechService() {
                 while (offset < bytes.size) {
                     val count = minOf(max, bytes.size - offset)
                     trace?.consumer("callback-audio")
-                    if (job.stopped.get() || callback.audioAvailable(bytes, offset, count) != TextToSpeech.SUCCESS)
+                    if (job.stopped.get()) throw CancellationException()
+                    if (callback.audioAvailable(bytes, offset, count) != TextToSpeech.SUCCESS) {
+                        report?.error = "PCM callback failed"
                         throw CancellationException()
+                    }
+                    if (report != null && report.firstMs < 0) {
+                        report.firstMs = SystemClock.elapsedRealtime() - start
+                        event("first-pcm source=${report.source} reason=${report.reason} parser=${report.parser}")
+                    }
                     trace?.accepted(count)
                     offset += count
                 }
             }
         } catch (_: CancellationException) {
             if (!job.stopped.get()) {
+                if (report?.error.isNullOrEmpty()) report?.error = "output interrupted"
                 trace?.consumer("callback-error")
                 callback.error(TextToSpeech.ERROR_OUTPUT)
             }
         } catch (_: IllegalArgumentException) {
+            report?.error = "invalid request"
             trace?.consumer("callback-error")
             callback.error(TextToSpeech.ERROR_INVALID_REQUEST)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            report?.error = e.javaClass.simpleName
             trace?.consumer("callback-error")
             callback.error(if (rt.models.ready) TextToSpeech.ERROR_SYNTHESIS else TextToSpeech.ERROR_NOT_INSTALLED_YET)
         } finally {
             current.compareAndSet(job, null)
+            report?.cancelled = job.stopped.get()
             try {
                 trace?.consumer("cleaning-request")
                 rt.cancel(job)
                 trace?.consumer("callback-done")
-                callback.done()
+                if (callback.done() != TextToSpeech.SUCCESS && report != null && !report.cancelled && report.error.isEmpty())
+                    report.error = "completion callback failed"
             } finally {
                 trace?.finish()
+                if (report != null) {
+                    report.totalMs = SystemClock.elapsedRealtime() - start
+                    if (details && rt.prefs.diagnostics) Log.i("AniTTS", "event=finish ${report.json()}")
+                    rt.completeRequest(job)
+                }
             }
         }
     }
