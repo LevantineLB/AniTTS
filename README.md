@@ -33,7 +33,7 @@ All listed engines use CPU inference. The language column describes the app's ex
 
 ## Install the app and a model
 
-1. On an **ARM64 device running Android 10 or later**, download the ARM64 APK and `SHA256SUMS.txt` from the same GitHub release. For v0.9.0, use `Get-FileHash .\AniTTS-v0.9.0-arm64-v8a.apk -Algorithm SHA256` on Windows to compare the hash. On Linux run `sha256sum -c SHA256SUMS.txt` beside both downloaded files. Open the APK on the device or use `adb install -r AniTTS-v0.9.0-arm64-v8a.apk`. [GitHub downloads](https://github.com/Noah-DxD/AniTTS/releases)
+1. On an **ARM64 device running Android 10 or later**, download the ARM64 APK and `SHA256SUMS.txt` from the same GitHub release. For v0.9.1, use `Get-FileHash .\AniTTS-v0.9.1-arm64-v8a.apk -Algorithm SHA256` on Windows to compare the hash. On Linux run `sha256sum -c SHA256SUMS.txt` beside both downloaded files. Open the APK on the device or use `adb install -r AniTTS-v0.9.1-arm64-v8a.apk`. [GitHub downloads](https://github.com/Noah-DxD/AniTTS/releases)
 2. In **Anime Voice → Models**, tap the model name, pick a pack and choose **Download or resume**. Allow room for installation staging and the completed pack. When installation completes, select the engine under **Settings → AI engine**.
 3. For an offline install, place the exact files for one pack in a single folder or a flat ZIP. Keep ONNX sidecars beside their graphs. Copy the folder or ZIP to the phone and use **Import local directory** or **Import local ZIP** for that pack. The app checks pinned filenames, sizes and SHA-256 digests. [Fish INT8 files](https://huggingface.co/crobs808/voicex-s1mini-onnx/tree/d4190d8a5741586f4e4253ff358e8d5e90c33bb5/int8) · [Pocket Q8 and BF16 files](https://huggingface.co/BricksDisplay/Pocket-TTS-ja-GGUF/tree/91b310ef9615d6ae585b38ef67a9e9e9a0f0a42d) · [Qwen GGUF files](https://huggingface.co/BricksDisplay/Qwen3-TTS-12Hz-0.6B-GGUF/tree/9e8a80cfb3b3ecf273e3f4f6ae6f634c88d5787b)
 
@@ -67,6 +67,16 @@ Preparation runs locally in the background. Live TTS takes priority, and **Resum
 
 Enable **Hybrid navigation (experimental)** to try compatible Japanese clips with Fish or Qwen. Exact prepared instructions have priority. If a live request needs a pending or unseen name, AniTTS synthesizes the complete request. To hear a proposed clip first, use **Preview named clauses**, then **Review cached names → Listen → Approve clip** when its spoken name and maneuver are correct. Use **Play as Android navigation** and **Play full AI synthesis** to compare paths, and **Save last preview WAV** to keep a local sample. [Navigation guide, budgets, and app compatibility](docs/V0.9-HYBRID-NAVIGATION.md)
 
+### Set up HERE WeGo
+
+1. Select Fish and your voice. Choose your transformer and decoder settings **before** preparing audio. For the faster tested CPU path use shared KV, stateful DAC and the optional vocoder arena. Those settings consume additional memory and are experimental.
+2. In **Navigation**, choose **HERE WeGo Japanese**, Essential coverage and **Generate selected categories**. Match WeGo’s speech rate. Enable hybrid navigation if you also want conservative number-format matching and reviewed joins. Generic Japanese, a small OsmAnd pack and custom imported instructions remain available.
+3. In WeGo select Japanese under **Settings → Voice options**. Leave **3D spatial audio** off if guidance is silent. Long-press the route start arrow for a stationary test.
+4. Optionally open **Learning and request history**. Enable local text history and automatic learning to retain successful new Japanese recordings. Use the HERE-only filter to review misses, listen to complete recordings and prepare selected or repeated requests. Switch off logging when finished. Instructions and times can disclose your location. History, exported reports, preparation plans and cached audio have separate lifetimes.
+5. In **Settings → Playback**, choose progressive for the earliest uncached PCM, fully buffered to avoid inference gaps, or adaptive to hold slow speech until complete. Cached hits start immediately in every mode. A long buffer can make an instruction arrive too late. Keep the optional fallback deadline in mind.
+
+Two repeated WeGo requests reached the Android callback in 12 ms each in a stationary simulation. One required explicit preparation after the first attempt was cancelled. A two-request replay cannot establish route coverage. Uncached Fish remains slower than real time. [Galaxy tests and limitations](docs/V0.9.1-HERE-COMPATIBILITY.md) · [Japanese patterns](docs/HERE-PATTERNS.md) · [Local corpus tool and sources](docs/HERE-SOURCES.md)
+
 ## Compare installed voices
 
 Open **Test → Benchmark installed engines**, choose a prompt and run the comparison. Each installed engine uses the same active reference and prompt. Open **Review and rate this comparison** for the completed run or **Saved comparisons** to reopen an earlier one.
@@ -99,7 +109,8 @@ Standalone Galaxy tests verified Hexagon execution for a Fish convolution stage,
 Use JDK 17, Android SDK Platform 35, Build Tools 35.0.0 and the included Gradle 8.7 wrapper. Set `ANDROID_HOME` or configure the SDK in Android Studio. A full ARM64 build also needs Android NDK r28b (`28.1.13356709`), PowerShell, Git, curl, tar, and CMake. The native fetch step retrieves pinned code and runtime libraries separately from the models. [Full build, verification and signing steps](docs/BUILD.md)
 
 ```sh
-./gradlew :app:testDebugUnitTest :benchmark:test :probe:assembleDebug :app:assembleDebugAndroidTest
+./gradlew :app:testDebugUnitTest :app:testReleaseUnitTest :benchmark:test :probe:testDebugUnitTest :probe:assembleDebug :app:assembleDebugAndroidTest
+python -m unittest discover -s tools -p test_navigation_corpus.py
 ```
 
 Use `gradlew.bat` on Windows. For local benchmark inputs and the optional tokenizer parity tests, see [benchmark and test instructions](docs/BENCHMARKS.md#reproduce-the-tests).
