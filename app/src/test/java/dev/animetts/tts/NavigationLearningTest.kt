@@ -24,6 +24,7 @@ class NavigationLearningTest {
     @Test fun onlyKnownClientsAreEligibleForDetailedText() {
         assertTrue(NavigationCallers.accepted("com.here.app.maps", false))
         assertTrue(NavigationCallers.accepted("net.osmand.plus", false))
+        assertTrue(NavigationCallers.accepted("com.google.android.apps.maps", false))
         assertFalse(NavigationCallers.accepted(null, true))
         assertFalse(NavigationCallers.accepted("com.here.app.maps.spoof", true))
         assertFalse(NavigationCallers.accepted("dev.animetts.probe", false))
