@@ -77,6 +77,14 @@ Enable **Hybrid navigation (experimental)** to try compatible Japanese clips wit
 
 Two repeated WeGo requests reached the Android callback in 12 ms each in a stationary simulation. One required explicit preparation after the first attempt was cancelled. A two-request replay cannot establish route coverage. Uncached Fish remains slower than real time. [Galaxy tests and limitations](docs/V0.9.1-HERE-COMPATIBILITY.md) · [Japanese patterns](docs/HERE-PATTERNS.md) · [Local corpus tool and sources](docs/HERE-SOURCES.md)
 
+## Google Maps integration
+
+On-device Japanese dialogue rewriting and identity-bound prepared-audio archives are shared with the [a54-android-lab](https://github.com/Noah-DxD/a54-android-lab) Google Maps research project. The Phase 6 prototype uses the patched Maps package `app.morphe.android.apps.maps` and a prepared archive on an unrooted device; the research repository documents the Maps 26.44 TTS patch, installation and configuration steps, and known limitations. See the [Phase 6 integration report](https://github.com/Noah-DxD/a54-android-lab/blob/main/MapsResearch/reports/phase6.md).
+
+- To use this path, select a spoken dialogue profile under **Navigation voices**, prepare or import the exact complete instructions in **Navigation**, and keep original Maps guidance available as the fallback for unprepared cues.
+- Google Maps still requires the patched side-by-side client and MicroG-RE; unmodified Maps does not use AniTTS.
+- Android Auto projection of a renamed patched Maps client is not supported by Gearhead and remains outside this integration.
+
 ## Compare installed voices
 
 Open **Test → Benchmark installed engines**, choose a prompt and run the comparison. Each installed engine uses the same active reference and prompt. Open **Review and rate this comparison** for the completed run or **Saved comparisons** to reopen an earlier one.
