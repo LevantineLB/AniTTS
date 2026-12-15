@@ -11,6 +11,7 @@
         <package android:name="app.organicmaps" />
         <package android:name="nl.flitsmeister" />
         <package android:name="com.google.android.apps.maps" />
+        <package android:name="app.morphe.android.apps.maps" />
     </queries>
     <application android:label="@string/app_name" android:icon="@drawable/ic_voice"
         android:allowBackup="false" android:usesCleartextTraffic="false" android:theme="@style/AppTheme">

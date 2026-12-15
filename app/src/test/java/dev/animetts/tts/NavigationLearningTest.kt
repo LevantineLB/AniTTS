@@ -25,10 +25,18 @@ class NavigationLearningTest {
         assertTrue(NavigationCallers.accepted("com.here.app.maps", false))
         assertTrue(NavigationCallers.accepted("net.osmand.plus", false))
         assertTrue(NavigationCallers.accepted("com.google.android.apps.maps", false))
+        assertTrue(NavigationCallers.accepted("app.morphe.android.apps.maps", false))
         assertFalse(NavigationCallers.accepted(null, true))
         assertFalse(NavigationCallers.accepted("com.here.app.maps.spoof", true))
         assertFalse(NavigationCallers.accepted("dev.animetts.probe", false))
         assertTrue(NavigationCallers.accepted("dev.animetts.probe", true))
+    }
+
+    @Test fun patchedMapsPackageVisibilityMatchesAllowedCaller() {
+        val manifest = listOf(java.io.File("src/main/AndroidManifest.xml"),
+            java.io.File("app/src/main/AndroidManifest.xml")).first { it.isFile }.readText()
+        assertTrue(manifest.contains("<package android:name=\"app.morphe.android.apps.maps\" />"))
+        assertTrue(NavigationCallers.accepted("app.morphe.android.apps.maps", false))
     }
 
     @Test fun defaultReportOmitsVoiceIdentityTextAndScope() {

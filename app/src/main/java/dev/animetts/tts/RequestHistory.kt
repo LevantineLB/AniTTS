@@ -6,7 +6,7 @@ import java.util.UUID
 
 /** Caller identity comes from the framework UID only, never from untrusted synthesis parameters. */
 internal object NavigationCallers {
-    private val known = setOf("com.here.app.maps", "net.osmand", "net.osmand.plus", "app.organicmaps", "nl.flitsmeister", "com.google.android.apps.maps")
+    private val known = setOf("com.here.app.maps", "net.osmand", "net.osmand.plus", "app.organicmaps", "nl.flitsmeister", "com.google.android.apps.maps", "app.morphe.android.apps.maps")
     fun accepted(name: String?, debug: Boolean) = name in known || (debug && name == "dev.animetts.probe")
 }
 
