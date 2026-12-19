@@ -36,6 +36,7 @@ internal class Job(
 ) {
     var learning: NavigationLearning? = null
     var requirePrepared = false
+    var kaorukoSource: String? = null
     var fallbackText: String? = null
     val stopped = AtomicBoolean(false)
     val inferenceStopped = AtomicBoolean(false)
@@ -64,6 +65,7 @@ internal class Runtime private constructor(val context: Context) {
     private val worker = Executors.newSingleThreadExecutor()
     private val requestSubmission = Any()
     private val cache = AudioCache(File(context.cacheDir, "speech"))
+    private val banks = NavigationBanks(File(context.noBackupFilesDir, "navigation-banks"))
     private val navigationCache = AudioCache(File(context.noBackupFilesDir, "navigation-phrases"))
     private val navigationClips = NavigationClipStore(File(context.noBackupFilesDir, "navigation-clips"))
     val history = RequestHistory(File(context.noBackupFilesDir, "navigation-requests"))
@@ -283,12 +285,14 @@ internal class Runtime private constructor(val context: Context) {
         profiles.delete(id)
         cache.forget(id)
         navigationCache.forget(id)
+        banks.clear(id)
         navigationClips.clear(profileId = id)
     }.get() }
     fun trimCache() { worker.execute { cache.trim(prefs.cacheMb * 1048576L) } }
     fun clearCache() { worker.submit { cache.trim(0) }.get() }
     fun clearPreparedNavigation() { worker.submit {
         navigationCache.trim(0)
+        banks.clear()
         navigationClips.clear(kind = NavigationClipStore.Kind.PREPARED)
     }.get() }
 
@@ -320,6 +324,11 @@ internal class Runtime private constructor(val context: Context) {
     fun approveNavigationClip(entry: NavigationClipStore.Entry) { worker.submit {
         check(navigationClips.markReviewed(entry)) { "The clip changed. Listen to the current clip first." }
     }.get() }
+    fun hasBankFor(profileId: String?): Boolean {
+        val id = profileId ?: profiles.active()?.id ?: return false
+        return runCatching { banks.bytes(id) > 0L }.getOrDefault(false)
+    }
+    fun bankBytes(profileId: String?) = banks.bytes(profileId)
     fun navigationStorage(profileId: String?) = navigationCache.size(profileId) to navigationClips.stats(profileId)
     @Synchronized fun navigationHitCounts() = navigationHits.toMap()
 
@@ -409,8 +418,16 @@ internal class Runtime private constructor(val context: Context) {
             val settings = settingsFor(profile)
             val mode = modeFor(selected)
             val identity = packIdentity(selected, profile, locale, speed, settings, mode)
+            val stream = input.buffered()
+            stream.mark(4)
+            val magic = java.io.DataInputStream(stream).readInt()
+            stream.reset()
+            val budget = prefs.preparedNavigationMb * MIB - navigationClips.stats().preparedBytes
+            if (magic == NavigationLibrary.MAGIC) {
+                return@Callable banks.install(stream, identity, budget - navigationCache.size().second)
+            }
             NavigationPackArchive.materialize(
-                input, identity, prefs.preparedNavigationMb * MIB,
+                stream, identity, budget - banks.bytes(),
                 destinationFor = { text -> preparedPhrase(selected, profile, text, locale, speed, settings, mode) },
             )
         }).get()
@@ -566,7 +583,7 @@ internal class Runtime private constructor(val context: Context) {
                 val model by lazy { open(selected, mode = mode) }
                 val voice by lazy { model.prepare(profile, profiles, cancelled) }
                 var preparation = NavigationPreparationProgress(total = phrases.size)
-                var exactBytes = navigationCache.size().second
+                var exactBytes = navigationCache.size().second + banks.bytes()
                 val preparedKind = NavigationClipStore.Kind.PREPARED
                 progress(preparation)
                 for (phrase in phrases) {
@@ -655,7 +672,7 @@ internal class Runtime private constructor(val context: Context) {
     @Synchronized fun clearLogs() { log.delete() }
     @Synchronized private fun record(source: String, first: Long, total: Long) {
         lastStats = "$source · first PCM ${first} ms · total ${total} ms"
-        if (source == "Prepared navigation" || source.startsWith("Navigation ")) {
+        if (source.startsWith("Prepared navigation") || source.startsWith("Navigation ")) {
             navigationHits[source] = navigationHits.getOrDefault(source, 0) + 1
         }
         if (prefs.logging) runCatching {
@@ -749,6 +766,30 @@ internal class Runtime private constructor(val context: Context) {
                 }
                 val cancelled = job.inferenceStopped::get
                 trace?.worker("cache-lookup")
+                val sourceText = job.kaorukoSource
+                if (sourceText != null && !job.bypassCache && !job.skipWholeNavigation &&
+                    pitch == 100 && speed == 100 && locale == Locale.JAPAN && selected == BackendId.FISH &&
+                    overrideSettings == null && prefs.dialogueProfile == "kaoruko") {
+                    val hit = try {
+                        banks.lookup(sourceText, packIdentity(selected, profile, locale, speed, settings, mode)) {
+                            cancelled() || job.stopped.get()
+                        }
+                    } catch (_: Exception) {
+                        null // Damaged or stale bank. Continue through the normal prepared lookup.
+                    }
+                    if (hit != null) {
+                        report?.text = hit.first
+                        val source = "Prepared navigation library"
+                        var offset = 0
+                        while (offset < hit.second.size) {
+                            val end = minOf(offset + 8192, hit.second.size)
+                            emitHit(source, hit.second.copyOfRange(offset, end))
+                            offset = end
+                        }
+                        push(Event.End(source))
+                        return@Runnable
+                    }
+                }
                 if (!job.bypassCache && !job.skipWholeNavigation && pitch == 100 &&
                     replay(navigationCache, prepared, "Prepared navigation")) return@Runnable
                 if (job.requirePrepared) {

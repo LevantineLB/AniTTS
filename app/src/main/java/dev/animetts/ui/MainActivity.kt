@@ -1136,7 +1136,7 @@ class MainActivity : Activity() {
             startNavigationPreparation(navigationPhrases.lineSequence().filter(String::isNotBlank)
                 .map { NavigationPreparationItem(it) }.toList())
         }
-        button(route, "Import prepared audio archive") { open(IMPORT_NAVIGATION_PACK, "application/zip") }
+        button(route, "Import prepared audio (.zip or .anv)") { open(IMPORT_NAVIGATION_PACK, "*/*") }
         button(route, "Export prepared audio archive") {
             create(EXPORT_NAVIGATION_PACK, "application/zip", "AniTTS-prepared.zip")
         }
@@ -1182,9 +1182,12 @@ class MainActivity : Activity() {
         val cache = block()
         val (exact, clips) = rt.navigationStorage(voice?.id)
         label(cache, "Navigation storage", 18, ink, true)
+        val libraryBytes = rt.bankBytes(voice?.id)
+        if (libraryBytes > 0) label(cache, String.format(Locale.ROOT,
+            "%.2f MiB indexed library · select Kaoruko dialogue for playback", libraryBytes / 1_048_576.0))
         label(cache, "${exact.first} exact phrases · ${clips.preparedCount} prepared clips · ${clips.learnedCount} learned clips")
         label(cache, String.format(Locale.ROOT, "%.2f MiB prepared · %.2f MiB learned",
-            (exact.second + clips.preparedBytes) / 1_048_576.0, clips.learnedBytes / 1_048_576.0))
+            (exact.second + clips.preparedBytes + libraryBytes) / 1_048_576.0, clips.learnedBytes / 1_048_576.0))
         val hits = rt.navigationHitCounts()
         if (hits.isNotEmpty()) label(cache, hits.entries.joinToString("\n") { "${it.key}: ${it.value}" })
         slider(cache, "Prepared audio storage limit", rt.prefs.preparedNavigationMb, 16, 512, " MiB") {
@@ -1319,7 +1322,7 @@ class MainActivity : Activity() {
                     val imported = requireNotNull(contentResolver.openInputStream(uri)).use {
                         rt.importPreparedNavigation(it, navigationSpeed, navigationLocale())
                     }
-                    status = "Imported $imported prepared phrases."
+                    status = "Imported $imported prepared recordings."
                 }, { render() })
                 EXPORT_NAVIGATION_PACK -> background("Exporting prepared audio…", {
                     val items = navigationPhrases.lineSequence().map(String::trim)

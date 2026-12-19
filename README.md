@@ -79,6 +79,8 @@ Two repeated WeGo requests reached the Android callback in 12 ms each in a stati
 
 ## Google Maps integration
 
+[Generate an indexed Japanese voice library on a PC](docs/voice-library.md) with the existing Fish model. Kaoruko can rotate whole sentences and recordings, including context-specific delivery and exact-source fallback.
+
 On-device Japanese dialogue rewriting and identity-bound prepared-audio archives are shared with the [a54-android-lab](https://github.com/Noah-DxD/a54-android-lab) Google Maps research project. The Phase 6 prototype uses the patched Maps package `app.morphe.android.apps.maps` and a prepared archive on an unrooted device; the research repository documents the Maps 26.44 TTS patch, installation and configuration steps, and known limitations. See the [Phase 6 integration report](https://github.com/Noah-DxD/a54-android-lab/blob/main/MapsResearch/reports/phase6.md).
 
 - To use this path, select a spoken dialogue profile under **Navigation voices**, prepare or import the exact complete instructions in **Navigation**, and keep original Maps guidance available as the fallback for unprepared cues.
