@@ -54,4 +54,31 @@ For comparison the eight-take Japanese CUDA bank occupied 885,886 bytes. After 5
 - Two Python tests passed for the assessment layer, covering exact number and direction comparison, digest binding, deduplication and rejection.
 - Route tests cover generation changes, deadline expiry, exact-text confirmation, stale and repeated cues, voice changes and anti-repetition without speculative consumption.
 
-The adapter was tested against the published AniTTS prepared-audio architecture. The other account's Phase 10 implementation was unavailable. The adapter still needs validation with that predictor and on-device latency measurements.
+## PR 8 follow-up against the Phase 10 baseline
+
+The lab baseline at `96560d8` provided the preload protocol, cache test and two synthetic regressions. Both tests failed unchanged on `1ead5e9`. After the fix, confirming a later miss retired earlier cues, and the spaced 50 m cue was urgent. The host suite covers failed speculation, unauthorized identities, route changes, expiry and 50 versus 51 m, including full-width numbers and kilometre equivalents.
+
+### Storage and recovery
+
+With `ANV2_LARGE_TEST=1`, a synthetic stream supplied 1,650 different full-length payloads. The importer wrote and validated **4,366,026,877 bytes** including the index, reopened the installed bank, and verified complete recordings at the beginning, past 2 GiB and past 4 GiB. Three runs of the import and readback section took 12.20, 9.08 and 7.97 seconds on the PC. These are warm host filesystem measurements. Fixture creation is outside the timer. Separate tests rejected short, oversized, corrupted and over-budget replacements without losing the prior bank.
+
+### Fish pronunciation and offline publication
+
+We used the synthetic Japanese reference, temperature 0.30, one worker, one original wording, one take and CUDA decoder acceleration described above. All 14 prompts used fictional or generic instructions. The first pass with compass and numeric readings matched 9 of 14 written sentences in strict Japanese recognition. Listening exposed unclear direction, turn and 800 m readings. Explicit turn and direction readings, katakana for the irregular 800 reading and a phonetic road prefix improved the second pass to 11 of 14. Unchanged renders were reused.
+
+| Second pass | Strict matches |
+| --- | ---: |
+| Eight compass departures, including 北 as きた | 8 of 8 |
+| North departure followed by an 800 m left turn | 1 of 1 |
+| Spaced 50 m direction and second lane from the right | 2 of 2 |
+| Road number, decimal kilometres and three-lane count | 0 of 3 |
+
+The three flagged clips were excluded. The recognizer changed a road number, transcribed a decimal without the point and used a kanji digit for a lane count. This gate intentionally rejects uncertain matches. Listening to the synthetic sample does not establish Kaoruko pronunciation or validate a vehicle playback path.
+
+The PC consumed an 11-row Phase 10 list with `--pack-only true`, an absent model directory and the checked work cache. It reused all 11 jobs without initializing Fish and wrote 2,123,663 bytes. Across 1,000 desktop lookups, the final run measured 0.263 ms median and 0.624 ms p95 for a verified hit. Deliberately passing all 14 checks, then attempting packing from an empty work cache, each failed and preserved the previous library and review list.
+
+### Offline checks and remaining integration
+
+- All 239 host JVM tests passed, including 105 app tests per build type, four probe tests per build type and 21 benchmark tests. All eight Python tests and the separate Java departure cache check passed.
+- The ARM64 debug app, instrumentation and probe APKs assembled. The debug app passed signature and ZIP alignment verification. The offline SDK cache lacked the release lint dependency. The Pocket native bridge was unavailable in this offline Fish build.
+- The engine implements [preload offers and playback acknowledgement](voice-library.md#phase-10-preloading). The private provider and player require separate wiring and device validation by the integration owner. No device performance or corrected full-sentence playback on Android Auto is claimed.

@@ -66,11 +66,15 @@ internal object NavigationVariations {
         }).distinctBy { it.text }
     }
 
-    private val shortDistance = Regex("^(?:あと|約|およそ)?([0-9０-９]{1,3}) *(?:メートル|[mMｍＭ])先")
+    // Extract a separate distance for delivery. The bank still receives the exact input.
+    private val leadingDistance = Regex(
+        """^[\p{Zs}\t]*(?:(?:あと|約|およそ)[\p{Zs}\t]*)?(${NavigationText.NUMERAL})[\p{Zs}\t]*(${NavigationText.UNITS})[\p{Zs}\t]*(?:先|進んだ後|進んだ先)"""
+    )
     fun context(source: String): Context {
-        val metres = shortDistance.find(source)?.groupValues?.get(1)?.toIntOrNull()
+        val metres = leadingDistance.find(source)?.let { NavigationText.distance(it.groupValues[1], it.groupValues[2]) }
+            ?.let { it.value.toBigDecimal().movePointRight(if (it.unit == NavigationUnit.KILOMETRES) 3 else 0) }
         return when {
-            source.contains("すぐに") || source.startsWith("ここで") || (metres != null && metres <= 50) ||
+            source.contains("すぐに") || source.startsWith("ここで") || (metres != null && metres <= 50.toBigDecimal()) ||
                 source.contains("続いて") -> Context.URGENT
             source.contains("目的地") || source.contains("到着") -> Context.ARRIVAL
             source.contains("先") || source.contains("進んだ後") -> Context.ADVANCE

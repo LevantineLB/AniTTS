@@ -25,11 +25,13 @@ internal class NavigationLibrary private constructor(
     val identity: Identity,
     private val index: Map<String, List<Take>>,
     val recordings: Int,
+    val fingerprint: String,
+    private val expectedBytes: Long,
 ) {
     data class Recording(val source: String, val wording: Wording, val number: Int, val pcm: File)
     data class Take(val wording: Wording, val number: Int, val sha256: String, val size: Int, val offset: Long)
     val instructions get() = index.size
-    fun publishedAt(target: File) = NavigationLibrary(target, identity, index, recordings)
+    fun publishedAt(target: File) = NavigationLibrary(target, identity, index, recordings, fingerprint, expectedBytes)
     fun candidates(source: String): List<Take> = index[source].orEmpty()
 
     fun read(take: Take): ByteArray = RandomAccessFile(file, "r").use { read(it, take) }
@@ -109,15 +111,39 @@ internal class NavigationLibrary private constructor(
         }
 
         fun open(file: File, expected: Identity, verifyAll: Boolean = false): NavigationLibrary {
+            val result = file.inputStream().buffered().use { parseIndex(file, expected, it) }
+            require(file.length() == result.expectedBytes) { "Invalid library length" }
+            if (verifyAll) result.verify()
+            return result
+        }
+
+        /** Reject malformed or oversized inputs before copying their payload. Never buffer a bank. */
+        fun stage(file: File, expected: Identity, source: InputStream, available: Long): NavigationLibrary {
+            val library = DataOutputStream(file.outputStream().buffered()).use { output ->
+                val parsed = parseIndex(file, expected, source, output)
+                require(parsed.expectedBytes <= available) { "Insufficient free space for staged voice library" }
+                // DataOutputStream.size() saturates at Int.MAX_VALUE. Here it counts only the bounded header.
+                val payload = parsed.expectedBytes - output.size().toLong()
+                require(boundedCopy(source, output, payload) == payload) { "Truncated voice library" }
+                parsed
+            }
+            require(file.length() == library.expectedBytes)
+            library.verify()
+            return library
+        }
+
+        private fun parseIndex(file: File, expected: Identity, sourceStream: InputStream,
+                               copy: DataOutputStream? = null): NavigationLibrary {
             validate(expected)
-            val bytes = DataInputStream(file.inputStream().buffered()).use { input ->
+            val bytes = DataInputStream(sourceStream).let { input ->
                 require(input.readInt() == MAGIC)
                 val size = input.readInt()
-                require(size in 1..INDEX_LIMIT && size + HEADER < file.length())
+                require(size in 1..INDEX_LIMIT)
                 val hash = ByteArray(32).also { input.readFully(it) }
                 ByteArray(size).also {
                     input.readFully(it)
                     require(it.voiceDigest().contentEquals(hash)) { "Damaged library index" }
+                    copy?.apply { writeInt(MAGIC); writeInt(size); write(hash); write(it) }
                 }
             }
             val input = DataInputStream(ByteArrayInputStream(bytes))
@@ -127,7 +153,7 @@ internal class NavigationLibrary private constructor(
             require(NavigationPackArchive.identity(JSONObject(json.decodeToString())) == expected) {
                 "Prepared voice or synthesis settings do not match"
             }
-            val index = HashMap<String, List<Take>>()
+            val index = linkedMapOf<String, List<Take>>()
             val unique = linkedMapOf<String, Take>()
             val bySentence = HashMap<Pair<String, Int>, String>()
             var offset = HEADER + bytes.size.toLong()
@@ -165,12 +191,15 @@ internal class NavigationLibrary private constructor(
                 require(takes.distinctBy { it.sha256 }.size == n) { "Duplicate recording" }
                 index[source] = takes
             }
-            require(input.available() == 0 && offset == file.length()) { "Invalid library length" }
-            val library = NavigationLibrary(file, expected, index, unique.size)
-            if (verifyAll) RandomAccessFile(file, "r").use { stream ->
-                for (take in unique.values) library.read(stream, take)
-            }
-            return library
+            require(input.available() == 0) { "Invalid library index length" }
+            return NavigationLibrary(file, expected, index, unique.size, bytes.voiceDigest().lowercaseHex(), offset)
+        }
+    }
+
+    private fun verify() {
+        RandomAccessFile(file, "r").use { stream ->
+            val seen = HashSet<Long>()
+            for (takes in index.values) for (take in takes) if (seen.add(take.offset)) read(stream, take)
         }
     }
 }
@@ -215,11 +244,12 @@ internal class PredictiveNavigation(
     @Synchronized fun confirm(
         routeGeneration: Long, ordinal: Long, actual: String, identity: Identity,
     ): Pair<NavigationLibrary.Take, ByteArray>? {
-        if (routeGeneration != generation || identity != bank.identity || ordinal <= last) return null
-        val cue = pending[ordinal] ?: return null
+        if (generation < 0 || routeGeneration != generation || identity != bank.identity || ordinal <= last) return null
+        // The actual navigation event advances the route even on a prediction or recording miss.
+        val cue = pending[ordinal]
         last = ordinal
         pending.keys.removeAll { it <= ordinal }
-        if (cue.text != actual || clockMs() >= cue.deadline) return null
+        if (cue == null || cue.text != actual || clockMs() >= cue.deadline) return null
         val take = delivery.choose(bank.candidates(actual), cue.context)
         val pcm = try { bank.read(take) } catch (_: Exception) { return null }
         if (clockMs() >= cue.deadline) return null
@@ -228,8 +258,18 @@ internal class PredictiveNavigation(
     }
 }
 
-/** Serialized on the synthesis worker. One replaceable bank per profile, outside evictable caches. */
-internal class NavigationBanks(private val root: File) {
+/** Data for a private, read-only PCM URI. A token describes an offer, not a playback. */
+internal data class LibraryOffer(val scope: String, val token: String, val rate: Int, val pcm: ByteArray) {
+    val bytes: Long get() = pcm.size.toLong()
+}
+
+/** Writes serialized by Runtime's worker. Provider reads never queue behind inference. */
+internal class NavigationBanks(
+    private val root: File,
+    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
+) {
+    private data class Ticket(val source: String, val take: NavigationLibrary.Take, val expires: Long)
+    private val offers = linkedMapOf<String, Ticket>()
     private var current: NavigationLibrary? = null
     private var delivery = KaorukoDelivery()
 
@@ -241,42 +281,101 @@ internal class NavigationBanks(private val root: File) {
     fun bytes(id: String? = null): Long = if (id != null) path(id).length() else
         root.listFiles().orEmpty().filter { it.extension == "anv" }.sumOf { it.length() }
 
-    fun clear(id: String? = null) {
+    @Synchronized fun clear(id: String? = null) {
+        offers.clear()
         current = null
         delivery = KaorukoDelivery()
         if (id != null) path(id).delete() else root.listFiles().orEmpty().forEach { it.delete() }
     }
 
-    fun install(input: InputStream, expected: Identity, budget: Long): Int {
+    fun install(input: InputStream, expected: Identity, budget: Long = Long.MAX_VALUE): Int {
         val target = path(expected.profileId)
-        val available = budget - bytes() + target.length()
-        require(available > 0) { "No remaining prepared storage" }
         root.mkdirs()
+        require(budget > 0)
+        val available = minOf(budget - (bytes() - target.length()), preparedSpace(root))
+        require(available > 0) { "No remaining prepared storage" }
         val stage = File.createTempFile(".bank-", ".part", root)
         try {
-            stage.outputStream().use { boundedCopy(input, it, available) }
-            val bank = NavigationLibrary.open(stage, expected, verifyAll = true)
-            publish(stage, target)
-            current = bank.publishedAt(target)
-            delivery = KaorukoDelivery()
+            val bank = NavigationLibrary.stage(stage, expected, input, available)
+            synchronized(this) {
+                publish(stage, target)
+                current = bank.publishedAt(target)
+                offers.clear()
+                delivery = KaorukoDelivery()
+            }
             return bank.recordings
         } finally {
             stage.delete()
         }
     }
 
-    fun lookup(source: String, expected: Identity, stopped: () -> Boolean): Pair<String, ByteArray>? {
+    private fun active(expected: Identity): NavigationLibrary? {
         val file = path(expected.profileId)
-        if (!file.isFile || stopped()) return null
-        val bank = current?.takeIf { it.identity == expected } ?: NavigationLibrary.open(file, expected).also {
+        if (!file.isFile) return null
+        return current?.takeIf { it.identity == expected } ?: NavigationLibrary.open(file, expected).also {
             current = it
+            offers.clear()
             delivery = KaorukoDelivery()
         }
+    }
+
+    @Synchronized fun scope(expected: Identity): String? = try {
+        active(expected)?.fingerprint
+    } catch (_: Exception) { null }
+
+    /** In-memory hints only. The UI must never open a large index on the main thread. */
+    @Synchronized fun indexed(source: String, expected: Identity): Boolean =
+        current?.takeIf { it.identity == expected }?.candidates(source)?.isNotEmpty() == true
+
+    /** Preparation probes must not issue or evict playback tickets. */
+    @Synchronized fun hasVerified(source: String, expected: Identity): Boolean {
+        return try {
+            val bank = active(expected) ?: return false
+            val take = bank.candidates(source).firstOrNull() ?: return false
+            bank.read(take)
+            true
+        } catch (_: Exception) { false }
+    }
+
+    /** Route-independent. Repeat downloads are idempotent and retain no PCM in the ticket map. */
+    @Synchronized fun prefetch(source: String, expected: Identity, scope: String): LibraryOffer? {
+        if (scope(expected) != scope) return null
+        val bank = current ?: return null
+        val choices = bank.candidates(source)
+        if (choices.isEmpty()) return null
+        val now = nowMs()
+        offers.entries.removeAll { it.value.expires <= now }
+        val previous = offers.entries.firstOrNull { it.value.source == source }
+        val take = previous?.value?.take ?: delivery.choose(choices, NavigationVariations.context(source))
+        val pcm = try { bank.read(take) } catch (_: Exception) { return null }
+        val token = previous?.key ?: java.util.UUID.randomUUID().toString().also {
+            if (offers.size >= 64) offers.remove(offers.keys.first())
+            offers[it] = Ticket(source, take, now + 600_000L)
+        }
+        return LibraryOffer(scope, token, expected.sampleRate, pcm)
+    }
+
+    /** Only the player can acknowledge an offer. A stale or incorrect callback cannot rotate speech. */
+    @Synchronized fun played(source: String, expected: Identity, scope: String, token: String): Boolean {
+        val bank = current ?: return false
+        if (bank.identity != expected || bank.fingerprint != scope || !path(expected.profileId).isFile) return false
+        val ticket = offers[token] ?: return false
+        if (ticket.source != source || ticket.expires <= nowMs()) return false
+        offers.remove(token)
+        delivery.delivered(ticket.take)
+        return true
+    }
+
+    /** Direct TTS delivery only. Never use this path for speculative downloads. */
+    @Synchronized fun lookup(source: String, expected: Identity, stopped: () -> Boolean): Pair<String, ByteArray>? {
+        if (stopped()) return null
+        val bank = active(expected) ?: return null
         val candidates = bank.candidates(source)
         if (candidates.isEmpty()) return null
         val take = delivery.choose(candidates, NavigationVariations.context(source))
         val pcm = bank.read(take)
         if (stopped()) return null
+        offers.entries.removeAll { it.value.source == source }
         delivery.delivered(take)
         return take.wording.text to pcm
     }

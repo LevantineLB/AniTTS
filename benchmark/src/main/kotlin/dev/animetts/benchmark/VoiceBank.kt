@@ -12,6 +12,7 @@ import dev.animetts.storage.digestFile
 import dev.animetts.storage.publish
 import dev.animetts.tts.KaorukoDelivery
 import dev.animetts.tts.NavigationLibrary
+import dev.animetts.tts.NavigationReading
 import dev.animetts.tts.NavigationPackArchive
 import dev.animetts.tts.NavigationPackArchive.Identity
 import dev.animetts.tts.NavigationVariations
@@ -146,11 +147,31 @@ private fun review(batch: VoiceBatch, file: File, waves: File?) {
             val pcm = r.pcm.readBytes()
             val key = r.pcm.nameWithoutExtension
             val row = JSONObject().put("source", r.source).put("sentence", r.wording.text)
+                .put("reading", NavigationReading.forFish(r.wording.text))
                 .put("style", r.wording.style.name).put("take", r.number).put("key", key)
                 .put("sha256", pcm.voiceDigest().lowercaseHex()).put("samples", pcm.size / 2)
             writer.appendLine(row.toString())
             if (waves != null) File(waves, "$key.wav").writeBytes(NavigationPackArchive.pcm16Wave(pcm, VoiceQuality.RATE))
         }
+    }
+}
+
+/** Validate the lab handoff verbatim. A list's mode never triggers playback or device work here. */
+internal fun readVoiceSources(input: File, format: String): List<String> {
+    if (format == "lines") return input.readLines().mapIndexed { i, line ->
+        if (i == 0) line.removePrefix("\uFEFF") else line
+    }.filter { it.isNotBlank() }.distinct()
+    require(format == "phase10" && input.length() in 1..32768L) { "Invalid input format or preload list size" }
+    val rows = input.readLines()
+    require(rows.size in 2..33 && rows.first() in setOf("lookup", "prepare")) { "Invalid Phase 10 header or count" }
+    val seen = hashSetOf<String>()
+    return rows.drop(1).map { row ->
+        val pair = row.split('\t')
+        require(pair.size == 2)
+        val (key, raw) = pair
+        require(raw.isNotBlank() && raw.length <= 160 && seen.add(key) &&
+            raw.toByteArray().voiceDigest().lowercaseHex().take(16) == key) { "Invalid Phase 10 raw key" }
+        raw
     }
 }
 
@@ -160,11 +181,14 @@ fun main(args: Array<String>) {
     val opts = args.toList().chunked(2).associate { it.first() to it.last() }
     val allowed = setOf("--identity", "--reference", "--model", "--manifest", "--input", "--output",
         "--work", "--takes", "--variants", "--workers", "--threads", "--cuda", "--device",
-        "--legacy", "--waves", "--lookups", "--metrics", "--profile-dac", "--checks", "--stage-only")
+        "--legacy", "--waves", "--lookups", "--metrics", "--profile-dac", "--checks", "--stage-only",
+        "--input-format", "--pack-only")
     require(opts.size * 2 == args.size && opts.keys.all { it in allowed }) { "Invalid or duplicate option" }
     fun file(key: String) = File(requireNotNull(opts[key]) { "Missing $key" })
     fun int(key: String, default: Int) = opts[key]?.toInt() ?: default
     val stageOnly = opts["--stage-only"]?.toBooleanStrict() ?: false
+    val packOnly = opts["--pack-only"]?.toBooleanStrict() ?: false
+    require(!packOnly || (!stageOnly && "--checks" in opts)) { "Pack-only needs checks for every take" }
     require(!stageOnly || ("--waves" in opts && "--legacy" !in opts && "--checks" !in opts))
     val started = System.nanoTime()
     val manifest = ModelPack(File(opts["--manifest"] ?: "app/src/main/assets/model-int8.json").readText())
@@ -184,9 +208,7 @@ fun main(args: Array<String>) {
     val work = file("--work")
     val model = file("--model")
     val reference = file("--reference")
-    val sources = file("--input").readLines().mapIndexed { i, line ->
-        if (i == 0) line.removePrefix("\uFEFF") else line
-    }.filter { it.isNotBlank() }.distinct()
+    val sources = readVoiceSources(file("--input"), opts["--input-format"] ?: "lines")
     val output = file("--output")
     val batch = VoiceBatch(work, identity, sources, int("--takes", 2), int("--variants", 4),
         "offline-1/${cuda.sorted()}${if (cuda.isEmpty()) "" else "/heuristic"}/${digestFile(reference)}")
@@ -201,11 +223,13 @@ fun main(args: Array<String>) {
     val stats = batch.run(workers, progress = { n ->
         if (n % 100 == 0 || n == batch.tasks.size) println("Checked $n / ${batch.tasks.size}")
     }) { worker ->
+        check(!packOnly) { "Missing or invalid staged audio. Rebuild and review it before packing." }
         FishWorker(model, threads, cuda, device, identity, voice, profile?.let { File(it, "dac-$worker") }, dacNanos)
     }
     output.absoluteFile.parentFile?.mkdirs()
-    review(batch, File(output.path + ".jsonl"), opts["--waves"]?.let(::File))
+    fun writeReview() = review(batch, File(output.path + ".jsonl"), opts["--waves"]?.let(::File))
     if (stageOnly) {
+        writeReview()
         println("Staged ${batch.tasks.size} recordings for review")
         return
     }
@@ -213,6 +237,7 @@ fun main(args: Array<String>) {
     val packStart = System.nanoTime()
     batch.pack(output)
     val packSeconds = (System.nanoTime() - packStart) / 1e9
+    writeReview()
     opts["--legacy"]?.let { batch.legacy(File(it)) }
     val metrics = lookupMetrics(output, identity, sources, int("--lookups", 1000))
         .put("generated", stats.generated).put("reused", stats.reused).put("retries", stats.retries)

@@ -2,6 +2,7 @@ package dev.animetts.benchmark
 
 import dev.animetts.storage.publish
 import dev.animetts.tts.NavigationLibrary
+import dev.animetts.tts.NavigationReading
 import dev.animetts.tts.NavigationPackArchive
 import dev.animetts.tts.NavigationVariations
 import dev.animetts.tts.lowercaseHex
@@ -81,7 +82,7 @@ internal class VoiceBatch(
     variants: Int,
     engineKey: String,
 ) {
-    data class Task(val text: String, val take: Int, val seed: Long, val pcm: File) {
+    data class Task(val text: String, val reading: String, val take: Int, val seed: Long, val pcm: File) {
         val key get() = pcm.nameWithoutExtension
         val receipt get() = File(pcm.parentFile, "$key.sha256")
     }
@@ -102,8 +103,11 @@ internal class VoiceBatch(
                         val task = jobs.getOrPut(wording.text to n) {
                             val seedKey = "fish-v1/$scope/$n/${wording.text}".toByteArray().voiceDigest()
                             val seed = ByteBuffer.wrap(seedKey).long
-                            val key = ("bank-v2/$engineKey/".toByteArray() + seedKey).voiceDigest().lowercaseHex()
-                            Task(wording.text, n, seed, File(directory, "${key.take(2)}/$key.pcm"))
+                            val reading = NavigationReading.forFish(wording.text)
+                            // Invalidate stale speech, while keeping unchanged sentences resumable.
+                            val prompt = if (reading == wording.text) "" else "kana-v1/$reading/"
+                            val key = ("bank-v2/$engineKey/$prompt".toByteArray() + seedKey).voiceDigest().lowercaseHex()
+                            Task(wording.text, reading, n, seed, File(directory, "${key.take(2)}/$key.pcm"))
                         }
                         add(NavigationLibrary.Recording(source, wording, n, task.pcm))
                         require(size <= NavigationLibrary.MAX_RECORDINGS) { "Split the input into route packs" }
@@ -164,7 +168,7 @@ internal class VoiceBatch(
                             try {
                                 for (attempt in 0..2) {
                                     val before = System.nanoTime()
-                                    val raw = engine.render(task.text, task.seed + attempt)
+                                    val raw = engine.render(task.reading, task.seed + attempt)
                                     renderNanos.addAndGet(System.nanoTime() - before)
                                     val audio = try {
                                         VoiceQuality.normalize(raw).also {

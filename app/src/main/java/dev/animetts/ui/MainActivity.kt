@@ -1190,9 +1190,7 @@ class MainActivity : Activity() {
             (exact.second + clips.preparedBytes + libraryBytes) / 1_048_576.0, clips.learnedBytes / 1_048_576.0))
         val hits = rt.navigationHitCounts()
         if (hits.isNotEmpty()) label(cache, hits.entries.joinToString("\n") { "${it.key}: ${it.value}" })
-        slider(cache, "Prepared audio storage limit", rt.prefs.preparedNavigationMb, 16, 512, " MiB") {
-            rt.prefs.data.edit().putInt("preparedNavigationMb", it).apply()
-        }
+        label(cache, "Prepared audio uses available storage, leaving 64 MiB free. Importing a library needs space for the new copy before replacement.")
         slider(cache, "Learned audio storage limit", rt.prefs.learnedNavigationMb, 0, 256, " MiB") {
             rt.prefs.data.edit().putInt("learnedNavigationMb", it).apply()
             rt.trimLearnedNavigation()

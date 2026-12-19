@@ -11,7 +11,7 @@ sourceSets.main.kotlin.exclude { element ->
     (element.file.parentFile.name == 'tts' && element.file.name.endsWith('.kt') &&
         !(element.file.name in ['NavigationDialogue.kt', 'NavigationPackArchive.kt', 'NavigationText.kt',
             'NavigationCatalog.kt', 'NavigationPreparation.kt', 'NavigationSynthesis.kt', 'NavigationPcm.kt',
-            'NavigationVariations.kt', 'NavigationLibrary.kt', 'AudioCache.kt'])) ||
+            'NavigationVariations.kt', 'NavigationReading.kt', 'NavigationLibrary.kt', 'AudioCache.kt'])) ||
     element.file.parentFile.name == 'pocket' ||
     element.file.name in ['BackendAdapters.kt', 'InferenceBackend.kt'] ||
     (element.file.parentFile.name == 'storage' && element.file.name.endsWith('.kt') &&
