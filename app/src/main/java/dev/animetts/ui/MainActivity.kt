@@ -72,7 +72,7 @@ class MainActivity : Activity() {
     private var navigationNames = ""
     private var navigationNameImportCount = 0
     private var navigationLanguage = 0
-    private var navigationPreview = "300メートル先、青山通りを右折してください。"
+    private var navigationPreview = "300メートル先、試験甲通りを右折してください。"
     private var navigationCoverage = NavigationCatalog.DistanceCoverage.ESSENTIAL
     private var navigationCategories = NavigationCatalog.Category.entries.toMutableSet()
     private var navigationProgress: TextView? = null
